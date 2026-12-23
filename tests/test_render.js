@@ -1524,6 +1524,19 @@ check("billDeletePrompt names the bill and says it is every month", () => {
   assert.ok(t.includes("Internet") && /every month/.test(t) && /Past payments stay/.test(t));
 });
 
+check("deleting a bill never depends on the browser's own confirm/alert", () => {
+  // Embedded browsers can answer confirm() with "no" whatever was tapped, which
+  // made OK a silent no-op. The ask and any error live in the app's own dialog.
+  const src = require("fs").readFileSync(
+    require("path").join(__dirname, "../static/app.js"), "utf8");
+  const from = src.indexOf("/* ---------- delete a bill ---------- */");
+  const to = src.indexOf('const dlgPay = $("#dlg-pay")');
+  assert.ok(from > 0 && to > from, "delete-a-bill section found");
+  const code = src.slice(from, to).replace(/\/\/.*$/gm, "");
+  assert.ok(code.includes('method: "DELETE"'), "the delete call is in this section");
+  assert.ok(!/\b(confirm|alert)\(/.test(code), "no native confirm()/alert()");
+});
+
 // ---- calendarAgendaHTML: the Calendar tab's dated bills agenda ----
 check("calendarAgendaHTML empty state", () => {
   assert.ok(R.calendarAgendaHTML([], "2026-09-15", "2026-09").includes("No bills this month."));

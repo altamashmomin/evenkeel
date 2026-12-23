@@ -4749,3 +4749,16 @@ name stays readable at 375px. Tests: +5 render checks, +1 route test (the bill
 leaves this and later months; balance, totals and past payments unchanged).
 Suite **927** OK, render **251**, GATE PASS zero-diff (46 values) on synthetic
 seed-42 dev.db. Browser-checked at 375px: cancel, delete, stale row, dialog.
+
+**Dec 23, 2026 — Bill delete asks in the app's own dialog (on
+`claude/bill-delete-dialog`, NOT deployed).** After #89 deployed, Alta reported
+that OK in the delete prompt did nothing. The prompt was the browser's native
+`confirm()`; an embedded browser can answer it "no" whatever is tapped, and the
+code then returned silently (reproduced in the Claude desktop pane; inferred,
+not observed, for Alta's browser). #89's browser check had stubbed `confirm`,
+which is why it missed this. The × and the Edit bill dialog now open
+`#dlg-bill-del`, an in-app dialog that also shows a failed delete inline. The
+other native `confirm()` prompts (goals, budgets, transactions, settle-up,
+undo payment, ...) are unchanged and have the same weakness. Frontend only.
+Suite **927** OK, render **252** (+1, failed on the old code first), GATE PASS
+zero-diff. Checked with real clicks, nothing stubbed.
