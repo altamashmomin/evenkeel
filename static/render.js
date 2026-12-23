@@ -2402,7 +2402,7 @@
   // Home's "Coming up" card body: the month's unpaid bills, each with a × that
   // deletes the bill. Pure and clock-free: todayDay (day of month) is injected.
   // The status badge sits under the name, not beside it, so on a phone the name
-  // next to the × stays readable. app.js confirms with billDeletePrompt first.
+  // next to the × stays readable. app.js asks with billDeletePrompt first.
   function comingUpHTML(bills, todayDay) {
     if (!bills.length) return `<p class="empty">All bills paid this month 🎉</p>`;
     return `<ul class="list">${bills.map((b) => {
@@ -2421,7 +2421,7 @@
     }).join("")}</ul>`;
   }
 
-  // Plain text for confirm(). A bill is a monthly definition, so deleting it
+  // Plain text for the delete dialog. A bill is a monthly definition, so deleting it
   // from one month's list removes it from every month: say so before the tap.
   function billDeletePrompt(bill) {
     return `Delete ${bill.name}? It stops showing up every month, not just this one. ` +

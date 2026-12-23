@@ -1352,12 +1352,12 @@ function wireMain() {
     el.addEventListener("click", () => openPayDialog(+el.dataset.billPay)));
   $$("[data-bill-unpay]").forEach((el) =>
     el.addEventListener("click", () => unpayBill(+el.dataset.billUnpay)));
-  // Home "Coming up" rows: × deletes the bill (deleteBill confirms first).
+  // Home "Coming up" rows: × asks, then deletes the bill.
   $$("[data-bill-delete]").forEach((el) =>
     el.addEventListener("click", () => {
       const bill = (window._dash?.unpaid_bills || [])
         .find((b) => b.id === +el.dataset.billDelete);
-      if (bill) deleteBill(bill);
+      if (bill) askDeleteBill(bill);
     }));
   $$("[data-bill-edit]").forEach((el) =>
     el.addEventListener("click", () =>
@@ -1931,26 +1931,44 @@ formBill.addEventListener("submit", async (ev) => {
   }
 });
 
-$("#btn-bill-delete").addEventListener("click", async () => {
-  if (state.editingBill && await deleteBill(state.editingBill)) dlgBill.close();
+/* ---------- delete a bill ---------- */
+// The one way a bill is deleted from the app: the Edit bill dialog and Home's
+// "Coming up" × both open this dialog (DELETE /api/bills/<id> → the delete_bill
+// verb). It's the app's own dialog, not the browser's confirm(): some embedded
+// browsers answer confirm() with "no" whatever is tapped, so OK did nothing.
+const dlgBillDel = $("#dlg-bill-del");
+const formBillDel = $("#form-bill-del");
+
+function askDeleteBill(bill) {
+  state.deletingBill = bill;
+  $("#bill-del-text").textContent = billDeletePrompt(bill);
+  $("#bill-del-error").textContent = "";
+  $("#btn-bill-del-go").disabled = false;
+  dlgBillDel.showModal();
+}
+
+$("#btn-bill-delete").addEventListener("click", () => {
+  if (state.editingBill) askDeleteBill(state.editingBill);
 });
 
-// The one way a bill is deleted from the app: the Edit bill dialog and Home's
-// "Coming up" × both land here (DELETE /api/bills/<id> → the delete_bill verb).
-// Resolves true once the bill is gone. A failure (say, the other person already
-// deleted it) says so and re-reads the page, so a stale row can't linger.
-async function deleteBill(bill) {
-  if (!confirm(billDeletePrompt(bill))) return false;
-  let ok = true;
+formBillDel.addEventListener("submit", async (ev) => {
+  if (ev.submitter && ev.submitter.value === "cancel") return;
+  ev.preventDefault();
+  const go = $("#btn-bill-del-go");
+  if (go.disabled) return;
+  go.disabled = true;   // one tap, one delete
   try {
-    await api(`/api/bills/${bill.id}`, { method: "DELETE" });
+    await api(`/api/bills/${state.deletingBill.id}`, { method: "DELETE" });
+    dlgBillDel.close();
+    if (dlgBill.open) dlgBill.close();
   } catch (e) {
-    ok = false;
-    alert(`Couldn't delete ${bill.name}: ${e.message}`);
+    // e.g. the other person already deleted it: say so, and let the refresh
+    // below drop the stale row behind the dialog.
+    $("#bill-del-error").textContent = `Couldn't delete it: ${e.message}`;
+    go.disabled = false;
   }
   render();
-  return ok;
-}
+});
 
 const dlgPay = $("#dlg-pay");
 const formPay = $("#form-pay");
