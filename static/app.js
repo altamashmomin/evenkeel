@@ -15,7 +15,7 @@ const { fmt, esc, ord, monthName, nudgeText, ruleSuggestionText, transferRuleTex
         askThreadHTML, inventoryHTML, PANTRY_PARKED, stapleRenameFormHTML, agentsHTML, opsPanelHTML,
         greetKickerHTML, listSheetHTML, activeListCount,
         moreSheetHTML, helpSheetHTML, calendarLinkHTML, recatSheetHTML, settleBreakdownHTML, settleLastHTML, accountsSheetHTML,
-        beamHTML, txnRow, calendarAgendaHTML, billsManageHTML, billsMonthGridHTML, payLinkOptionsHTML, billRowHTML, contribLogHTML, goalCardHTML,
+        beamHTML, txnRow, calendarAgendaHTML, billsManageHTML, billsMonthGridHTML, payLinkOptionsHTML, billRowHTML, comingUpHTML, billDeletePrompt, contribLogHTML, goalCardHTML,
         pendingApprovalsHTML, receiptReviewHTML, receiptTallyText,
         receiptSavedText, checkInView, checkInCardHTML, checkInsListHTML } = window.Render;
 
@@ -646,20 +646,7 @@ async function renderDashboard() {
         </button>`).join("")
     : `<p class="empty">Nothing spent yet this month.</p>`;
 
-  const today = new Date().getDate();
-  const bills = d.unpaid_bills.length
-    ? `<ul class="list">${d.unpaid_bills.map((b) => `
-        <li>
-          <span class="ic">${catEmoji(b.category || b.name)}</span>
-          <div class="grow">
-            <div class="title">${esc(b.name)}</div>
-            <div class="sub">due the ${ord(b.due_day)}</div>
-          </div>
-          <span class="badge ${b.due_day < today ? "overdue" : "due"}">
-            ${b.due_day < today ? "overdue" : "upcoming"}</span>
-          <span class="amt amount">${fmt(b.amount)}</span>
-        </li>`).join("")}</ul>`
-    : `<p class="empty">All bills paid this month 🎉</p>`;
+  const bills = comingUpHTML(d.unpaid_bills, new Date().getDate());
 
   const goals = d.goals.length
     ? d.goals.map((g) => {
@@ -1365,6 +1352,13 @@ function wireMain() {
     el.addEventListener("click", () => openPayDialog(+el.dataset.billPay)));
   $$("[data-bill-unpay]").forEach((el) =>
     el.addEventListener("click", () => unpayBill(+el.dataset.billUnpay)));
+  // Home "Coming up" rows: × deletes the bill (deleteBill confirms first).
+  $$("[data-bill-delete]").forEach((el) =>
+    el.addEventListener("click", () => {
+      const bill = (window._dash?.unpaid_bills || [])
+        .find((b) => b.id === +el.dataset.billDelete);
+      if (bill) deleteBill(bill);
+    }));
   $$("[data-bill-edit]").forEach((el) =>
     el.addEventListener("click", () =>
       openBillDialog(window._bills.find((b) => b.id === +el.dataset.billEdit))));
@@ -1938,11 +1932,25 @@ formBill.addEventListener("submit", async (ev) => {
 });
 
 $("#btn-bill-delete").addEventListener("click", async () => {
-  if (!state.editingBill || !confirm("Remove this bill? Past payments stay in Activity.")) return;
-  await api(`/api/bills/${state.editingBill.id}`, { method: "DELETE" });
-  dlgBill.close();
-  render();
+  if (state.editingBill && await deleteBill(state.editingBill)) dlgBill.close();
 });
+
+// The one way a bill is deleted from the app: the Edit bill dialog and Home's
+// "Coming up" × both land here (DELETE /api/bills/<id> → the delete_bill verb).
+// Resolves true once the bill is gone. A failure (say, the other person already
+// deleted it) says so and re-reads the page, so a stale row can't linger.
+async function deleteBill(bill) {
+  if (!confirm(billDeletePrompt(bill))) return false;
+  let ok = true;
+  try {
+    await api(`/api/bills/${bill.id}`, { method: "DELETE" });
+  } catch (e) {
+    ok = false;
+    alert(`Couldn't delete ${bill.name}: ${e.message}`);
+  }
+  render();
+  return ok;
+}
 
 const dlgPay = $("#dlg-pay");
 const formPay = $("#form-pay");

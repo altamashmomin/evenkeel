@@ -365,6 +365,14 @@ main {
   display: grid; place-items: center; font-size: 17px; background: var(--surface-2);
 }
 .list .ic.in { background: color-mix(in srgb, var(--ok) 16%, transparent); }
+/* a list row's quiet delete ×: a full-size tap target, pulled into the row's
+   gap and edge so it costs the bill's name little width on a phone */
+.row-x {
+  flex: none; width: 36px; height: 36px; margin: 0 -8px; padding: 0;
+  border: none; border-radius: 10px; background: none; color: var(--muted);
+  font-size: 20px; line-height: 1; cursor: pointer;
+}
+.row-x:hover, .row-x:focus-visible { color: var(--danger); background: var(--surface-2); }
 .tap { cursor: pointer; }
 .tap:active { background: var(--surface-2); }
 .badge {

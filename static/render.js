@@ -2399,6 +2399,35 @@
         </li>`;
   }
 
+  // Home's "Coming up" card body: the month's unpaid bills, each with a × that
+  // deletes the bill. Pure and clock-free: todayDay (day of month) is injected.
+  // The status badge sits under the name, not beside it, so on a phone the name
+  // next to the × stays readable. app.js confirms with billDeletePrompt first.
+  function comingUpHTML(bills, todayDay) {
+    if (!bills.length) return `<p class="empty">All bills paid this month 🎉</p>`;
+    return `<ul class="list">${bills.map((b) => {
+      const late = b.due_day < todayDay;
+      return `
+        <li>
+          <span class="ic">${catEmoji(b.category || b.name)}</span>
+          <div class="grow">
+            <div class="title">${esc(b.name)}</div>
+            <div class="sub"><span class="badge ${late ? "overdue" : "due"}">${late ? "overdue" : "upcoming"}</span> due the ${ord(b.due_day)}</div>
+          </div>
+          <span class="amt amount">${fmt(b.amount)}</span>
+          <button type="button" class="row-x" data-bill-delete="${Number(b.id)}"
+                  aria-label="Delete ${esc(b.name)}">×</button>
+        </li>`;
+    }).join("")}</ul>`;
+  }
+
+  // Plain text for confirm(). A bill is a monthly definition, so deleting it
+  // from one month's list removes it from every month: say so before the tap.
+  function billDeletePrompt(bill) {
+    return `Delete ${bill.name}? It stops showing up every month, not just this one. ` +
+      "Past payments stay in Activity.";
+  }
+
   // The contribution log inside an expanded goal card: rows -> list, with an
   // empty state. Pure (esc/fmt); app.js fetches the rows on demand and passes
   // them in. A negative contribution (a withdrawal) shows a − sign.
@@ -2714,7 +2743,7 @@
 
   return { fmt, esc, ord, monthName, nudgeText, ruleSuggestionText, transferRuleText,
            ruleBreadthWarning,
-           userById, userColor, beamHTML, txnRow, calendarAgendaHTML, billsManageHTML, billsMonthGridHTML, payDetailHTML, payLinkOptionsHTML, billRowHTML,
+           userById, userColor, beamHTML, txnRow, calendarAgendaHTML, billsManageHTML, billsMonthGridHTML, payDetailHTML, payLinkOptionsHTML, billRowHTML, comingUpHTML, billDeletePrompt,
            pendingApprovalsHTML,
            contribLogHTML, goalCardHTML,
            catEmoji, itemIcon,

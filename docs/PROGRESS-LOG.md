@@ -4734,3 +4734,18 @@ copy of deploy.sh (bash keeps reading the file it opened), so the marker first
 appears after the following deploy; until then the HEAD fallback is today's
 behaviour. Side finding, not changed: deploy.sh exits 2 silently if `.env` is
 missing (the `PORT=` grep under `pipefail`); the Pi always has `.env`.
+
+**Dec 23, 2026 — Home: delete a bill from "Coming up" (on
+`claude/beautiful-lehmann-c50581`, NOT deployed).** Each row on Home's Coming
+up card has a × that deletes that bill. Every row there is a bill, so this is
+the existing `delete_bill` verb through the existing `DELETE /api/bills/<id>`
+(soft delete, audited, past payments kept): no new route, verb or migration.
+Because a bill is a monthly definition, the confirm names it and says it stops
+showing up every month. The row markup moved out of `app.js` into the pure
+`render.comingUpHTML`; the Edit bill dialog and the × share one `deleteBill()`,
+which now also reports a failed delete (e.g. the other person got there first)
+and refreshes. The overdue/upcoming badge moved under the bill's name so the
+name stays readable at 375px. Tests: +5 render checks, +1 route test (the bill
+leaves this and later months; balance, totals and past payments unchanged).
+Suite **927** OK, render **251**, GATE PASS zero-diff (46 values) on synthetic
+seed-42 dev.db. Browser-checked at 375px: cancel, delete, stale row, dialog.

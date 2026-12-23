@@ -1490,6 +1490,40 @@ check("billRowHTML escapes hostile name/category (no breakout)", () => {
   assert.ok(h.includes("&lt;b&gt;") && h.includes("&amp;"));
 });
 
+// ---- comingUpHTML: Home's "Coming up" card (unpaid bills + delete) ----
+const UP_BILLS = [
+  { id: 3, name: "Water Co", category: "", due_day: 4, amount: 42 },
+  { id: 5, name: "Internet", category: "Utilities", due_day: 22, amount: 60 },
+];
+check("comingUpHTML: a delete button per bill, named for screen readers", () => {
+  const h = R.comingUpHTML(UP_BILLS, 10);
+  assert.ok(h.includes('data-bill-delete="3"') && h.includes('data-bill-delete="5"'));
+  assert.strictEqual(h.split("data-bill-delete=").length - 1, 2);
+  assert.ok(h.includes('aria-label="Delete Internet"'));
+});
+check("comingUpHTML keeps the row: amount, due day, overdue vs upcoming", () => {
+  const h = R.comingUpHTML(UP_BILLS, 10);
+  assert.ok(h.includes("due the 4th") && h.includes("due the 22nd"));
+  assert.ok(h.includes("$42.00") && h.includes("$60.00"));
+  assert.strictEqual(h.split("badge overdue").length - 1, 1);
+  assert.strictEqual(h.split("badge due").length - 1, 1);
+  assert.ok(R.comingUpHTML(UP_BILLS, 4).split("badge overdue").length === 1,
+    "due today is not overdue");
+});
+check("comingUpHTML empty: the all-paid line, nothing to delete", () => {
+  const h = R.comingUpHTML([], 10);
+  assert.ok(h.includes("All bills paid this month") && !h.includes("data-bill-delete"));
+});
+check("comingUpHTML escapes a hostile bill name in the title and the label", () => {
+  const h = R.comingUpHTML([{ id: 1, name: 'A"><img src=x>', category: "",
+    due_day: 1, amount: 1 }], 1);
+  assert.ok(!h.includes("<img") && !h.includes('A">'));
+});
+check("billDeletePrompt names the bill and says it is every month", () => {
+  const t = R.billDeletePrompt({ name: "Internet" });
+  assert.ok(t.includes("Internet") && /every month/.test(t) && /Past payments stay/.test(t));
+});
+
 // ---- calendarAgendaHTML: the Calendar tab's dated bills agenda ----
 check("calendarAgendaHTML empty state", () => {
   assert.ok(R.calendarAgendaHTML([], "2026-09-15", "2026-09").includes("No bills this month."));
