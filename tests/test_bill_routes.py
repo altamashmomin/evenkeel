@@ -102,6 +102,33 @@ class BillRouteTests(unittest.TestCase):
         self.assertEqual(
             [("ui:avery", "create_bill"), ("ui:avery", "delete_bill")], audit)
 
+    def test_delete_drops_the_bill_from_coming_up_and_moves_no_money(self):
+        """Home's "Coming up" delete: the bill leaves the dashboard's unpaid
+        list (this month and later ones); what was already paid stays put."""
+        client = self.client()
+        bill = client.post("/api/bills", json={
+            "name": "Gym", "amount": 30, "due_day": 10}).get_json()
+        paid = client.post(f"/api/bills/{bill['id']}/pay", json={
+            "period": "2026-06", "paid_by": 1, "is_shared": True})
+        self.assertIn(paid.status_code, (200, 201))
+
+        def names(dash):
+            return [b["name"] for b in dash["unpaid_bills"]]
+        before = client.get("/api/dashboard?month=2026-07").get_json()
+        self.assertIn("Gym", names(before))
+        june = client.get("/api/dashboard?month=2026-06").get_json()
+
+        self.assertEqual(200, client.delete(f"/api/bills/{bill['id']}").status_code)
+
+        after = client.get("/api/dashboard?month=2026-07").get_json()
+        self.assertEqual([n for n in names(before) if n != "Gym"], names(after))
+        self.assertNotIn("Gym", names(
+            client.get("/api/dashboard?month=2026-08").get_json()))
+        for key in ("balance", "month_total", "by_category", "recent"):
+            self.assertEqual(before[key], after[key], key)
+        june_after = client.get("/api/dashboard?month=2026-06").get_json()
+        self.assertEqual(june["month_total"], june_after["month_total"])
+
 
 if __name__ == "__main__":
     unittest.main()
