@@ -98,6 +98,18 @@
 <!-- Receipt photos: opened by "Scan a receipt"; never stored (the server reads
      them for one model call and keeps only the lines you confirm). -->
 <input type="file" id="receipt-file" accept="image/*" multiple hidden>
+<!-- "Are you sure?" and error notices for the whole app (askFirst in app.js) -->
+<dialog id="dlg-ask" aria-labelledby="ask-title" aria-describedby="ask-text">
+  <h2 id="ask-title"></h2>
+  <p class="pay-summary" id="ask-text"></p>
+  <p class="form-error" id="ask-error" role="alert"></p>
+  <div class="dlg-actions">
+    <span class="spacer"></span>
+    <button class="btn ghost" type="button" id="ask-cancel">Cancel</button>
+    <button class="btn primary" type="button" id="ask-go">OK</button>
+  </div>
+</dialog>
+
 <dialog id="dlg-txn">
   <form method="dialog" id="form-txn">
     <h2 id="txn-title">Add expense</h2>
@@ -178,19 +190,6 @@
       <span class="spacer"></span>
       <button class="btn ghost" value="cancel" formnovalidate>Cancel</button>
       <button class="btn primary" type="submit">Save</button>
-    </div>
-  </form>
-</dialog>
-
-<dialog id="dlg-bill-del">
-  <form method="dialog" id="form-bill-del">
-    <h2>Delete bill</h2>
-    <p class="pay-summary" id="bill-del-text"></p>
-    <p class="form-error" id="bill-del-error"></p>
-    <div class="dlg-actions">
-      <span class="spacer"></span>
-      <button class="btn ghost" value="cancel" formnovalidate>Cancel</button>
-      <button class="btn danger" type="submit" id="btn-bill-del-go">Delete</button>
     </div>
   </form>
 </dialog>

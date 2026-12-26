@@ -4762,3 +4762,18 @@ other native `confirm()` prompts (goals, budgets, transactions, settle-up,
 undo payment, ...) are unchanged and have the same weakness. Frontend only.
 Suite **927** OK, render **252** (+1, failed on the old code first), GATE PASS
 zero-diff. Checked with real clicks, nothing stubbed.
+
+**Dec 23, 2026 — Every confirmation uses the app's own dialog (on
+`claude/in-app-confirms`, NOT deployed).** Follow-up to the bill-delete fix:
+all native `confirm()` and `alert()` calls in `app.js` are gone. One shared
+`#dlg-ask` (replacing the bill-only `#dlg-bill-del`) is driven by `askFirst()`:
+it asks, runs the write with both buttons locked (one tap, one write), shows a
+failure in place and re-reads the page. `tell()` is the same dialog as an error
+notice. Converted: delete bill, transaction, goal, category; remove budget;
+undo payment, undo settle-up; link a charge; whose account; got everything;
+take off the list; stop tracking. Several of these used to fail silently.
+Wording, routes and verbs are unchanged. Destructive questions start on Cancel.
+Not changed: six native `prompt()` text boxes (budget limit; pantry match,
+store, need-by, snooze, cadence). Frontend only. Suite **927** OK, render
+**252** (the check now covers all of app.js; failed on the old code first), GATE
+PASS zero-diff. All 12 driven in the browser, Cancel then confirm, unstubbed.

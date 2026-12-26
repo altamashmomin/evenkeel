@@ -1524,17 +1524,15 @@ check("billDeletePrompt names the bill and says it is every month", () => {
   assert.ok(t.includes("Internet") && /every month/.test(t) && /Past payments stay/.test(t));
 });
 
-check("deleting a bill never depends on the browser's own confirm/alert", () => {
+check("app.js never uses the browser's own confirm()/alert()", () => {
   // Embedded browsers can answer confirm() with "no" whatever was tapped, which
-  // made OK a silent no-op. The ask and any error live in the app's own dialog.
+  // made OK a silent no-op. Questions go through askFirst, errors through tell.
   const src = require("fs").readFileSync(
     require("path").join(__dirname, "../static/app.js"), "utf8");
-  const from = src.indexOf("/* ---------- delete a bill ---------- */");
-  const to = src.indexOf('const dlgPay = $("#dlg-pay")');
-  assert.ok(from > 0 && to > from, "delete-a-bill section found");
-  const code = src.slice(from, to).replace(/\/\/.*$/gm, "");
-  assert.ok(code.includes('method: "DELETE"'), "the delete call is in this section");
-  assert.ok(!/\b(confirm|alert)\(/.test(code), "no native confirm()/alert()");
+  const hits = src.split("\n").map((l, n) => [n + 1, l.replace(/(^|\s)\/\/.*$/, "")])
+    .filter(([, l]) => /\b(confirm|alert)\s*\(/.test(l)).map(([n]) => n);
+  assert.deepStrictEqual(hits, [], "native confirm()/alert() at app.js lines");
+  assert.ok(/async function askFirst\(/.test(src) || /function askFirst\(/.test(src));
 });
 
 // ---- calendarAgendaHTML: the Calendar tab's dated bills agenda ----

@@ -69,6 +69,73 @@ async function api(path, opts = {}) {
   return data;
 }
 
+/* ================= asking first ================= */
+// The app's own "are you sure?" and error notice. Never the browser's
+// confirm()/alert(): some embedded browsers answer confirm() with "no" whatever
+// is tapped, so OK silently did nothing (Dec 2026).
+//
+// askFirst({title, text, go, danger, run}) opens #dlg-ask. Tapping `go` awaits
+// run() (the write) with both buttons locked, so one tap is one write and
+// "Cancel" can't be tapped once it's under way. A failure shows in the dialog,
+// which stays open to retry or cancel, and re-reads the page behind it so a
+// stale row can't linger. Resolves true once run() succeeded, else false.
+const dlgAsk = $("#dlg-ask");
+const askState = { run: null, settle: null, busy: false };
+
+function askFirst({ title, text, go = "OK", danger = false, notice = false, run }) {
+  if (askState.settle) finishAsk(false);   // superseded: the earlier ask is a "no"
+  $("#ask-title").textContent = title;
+  $("#ask-text").textContent = text;
+  $("#ask-error").textContent = "";
+  $("#ask-cancel").classList.toggle("hidden", notice);
+  const btn = $("#ask-go");
+  btn.textContent = go;
+  btn.className = danger ? "btn danger" : "btn primary";
+  askState.run = run || null;
+  dlgAsk.showModal();
+  // Enter confirms an ordinary question; a destructive one starts on Cancel.
+  (danger ? $("#ask-cancel") : btn).focus();
+  return new Promise((resolve) => { askState.settle = resolve; });
+}
+
+function finishAsk(result) {
+  const settle = askState.settle;
+  askState.settle = askState.run = null;
+  if (dlgAsk.open) dlgAsk.close();
+  if (settle) settle(result);
+}
+
+function setAskBusy(busy) {
+  askState.busy = busy;
+  $("#ask-go").disabled = $("#ask-cancel").disabled = busy;
+}
+
+// An error with no dialog of its own to show it in.
+const tell = (text) => askFirst({ title: "That didn't work", text, notice: true });
+
+$("#ask-cancel").addEventListener("click", () => finishAsk(false));
+$("#ask-go").addEventListener("click", async () => {
+  if (askState.busy) return;
+  if (!askState.run) { finishAsk(true); return; }
+  $("#ask-error").textContent = "";
+  setAskBusy(true);
+  try {
+    await askState.run();
+  } catch (e) {
+    setAskBusy(false);
+    $("#ask-error").textContent = `That didn't work: ${e.message}`;
+    render();
+    return;
+  }
+  setAskBusy(false);
+  finishAsk(true);
+});
+// Esc is Cancel, except while the write is under way.
+dlgAsk.addEventListener("cancel", (e) => {
+  e.preventDefault();
+  if (!askState.busy) finishAsk(false);
+});
+
 /* ================= auth ================= */
 
 function showAuth(setupRequired = false) {
@@ -430,13 +497,14 @@ async function openRecatSheet(category) {
   // orphan-proof by construction (the verb refuses without a destination).
   deleteBtn?.addEventListener("click", async () => {
     const target = input.value.trim();
-    if (!confirm(`Move every “${category}” transaction from every month ` +
-                 `(plus its budget/bill/pantry references) into “${target}” ` +
-                 `and delete “${category}”?`)) return;
-    deleteBtn.disabled = true;
-    await api("/api/categories/merge", {
-      method: "POST",
-      body: { from_category: category, into_category: target } });
+    if (!(await askFirst({
+      title: "Delete category", go: "Move and delete", danger: true,
+      text: `Move every “${category}” transaction from every month ` +
+            `(plus its budget/bill/pantry references) into “${target}” ` +
+            `and delete “${category}”?`,
+      run: () => api("/api/categories/merge", {
+        method: "POST",
+        body: { from_category: category, into_category: target } }) }))) return;
     dlgRecat.close();
     render();
   });
@@ -931,9 +999,10 @@ async function removeBudget(idx) {
   if (!row) return;
   const b = (window._budgets || []).find((x) => x.category === row.category);
   if (!b) return;
-  if (!confirm(`Remove the ${row.category} budget?`)) return;
-  await api(`/api/budgets/${b.id}`, { method: "DELETE" });
-  render();
+  if (await askFirst({
+    title: "Remove budget", text: `Remove the ${row.category} budget?`,
+    go: "Remove", danger: true,
+    run: () => api(`/api/budgets/${b.id}`, { method: "DELETE" }) })) render();
 }
 
 /* ================= inventory ("the pantry") ================= */
@@ -1211,7 +1280,7 @@ function renderCheckInPop() {
 async function ciMute(key, until) {
   try {
     await api("/api/check-ins/mute", { method: "POST", body: { key, until } });
-  } catch (e) { alert(e.message); return false; }
+  } catch (e) { tell(e.message); return false; }
   await loadCheckIns();
   return true;
 }
@@ -1257,7 +1326,7 @@ async function runCheckInChip(ci, chip, where) {
   if (chip.do === "item") {
     try {
       await api(`/api/inventory/${chip.item_id}`, { method: "PUT", body: { status: chip.status } });
-    } catch (e) { alert(e.message); return; }
+    } catch (e) { tell(e.message); return; }
     ack = CI_ACKS[chip.status](ci);
     await loadCheckIns();
   } else if (chip.do === "snooze") {
@@ -1385,9 +1454,10 @@ function wireMain() {
     }));
   $$("[data-goal-del]").forEach((el) =>
     el.addEventListener("click", async () => {
-      if (!confirm("Delete this goal and its contribution log?")) return;
-      await api(`/api/goals/${el.dataset.goalDel}`, { method: "DELETE" });
-      render();
+      if (await askFirst({
+        title: "Delete goal", text: "Delete this goal and its contribution log?",
+        go: "Delete", danger: true,
+        run: () => api(`/api/goals/${el.dataset.goalDel}`, { method: "DELETE" }) })) render();
     }));
 
   // Inventory: pick a staple's status from its drop-down (stocked / low /
@@ -1422,9 +1492,11 @@ function wireMain() {
   });
   $("#inv-got-all")?.addEventListener("click", async (e) => {
     const ids = e.currentTarget.dataset.gotAll.split(",").map(Number);
-    if (!confirm(`Mark all ${ids.length} as bought?`)) return;
-    await api("/api/inventory/restock", { method: "POST", body: { item_ids: ids } });
-    render();
+    if (await askFirst({
+      title: "Got everything", text: `Mark all ${ids.length} as bought?`,
+      go: "Mark bought",
+      run: () => api("/api/inventory/restock", {
+        method: "POST", body: { item_ids: ids } }) })) render();
   });
   // Restock nudge: "Yes, restocked" marks the staple stocked (drops it off the
   // shopping list). Same effect as tapping its chip to stocked.
@@ -1460,9 +1532,11 @@ function wireMain() {
   $$("[data-item-drop]").forEach((el) =>
     el.addEventListener("click", async () => {
       const name = (invItem(+el.dataset.itemDrop) || {}).name || "this";
-      if (!confirm(`Take ${name} off the list? It won't count as bought.`)) return;
-      await api(`/api/inventory/${el.dataset.itemDrop}`, { method: "DELETE" });
-      render();
+      if (await askFirst({
+        title: "Take off the list", go: "Take off", danger: true,
+        text: `Take ${name} off the list? It won't count as bought.`,
+        run: () => api(`/api/inventory/${el.dataset.itemDrop}`,
+                       { method: "DELETE" }) })) render();
     }));
   // The Need-to-buy ⋯ menus: one open at a time.
   $$("details.row-more").forEach((d) =>
@@ -1483,9 +1557,11 @@ function wireMain() {
       openStapleRename(el.closest("li"), +el.dataset.itemRename)));
   $$("[data-item-remove]").forEach((el) =>
     el.addEventListener("click", async () => {
-      if (!confirm("Stop tracking this item? Its history stays in the log.")) return;
-      await api(`/api/inventory/${el.dataset.itemRemove}`, { method: "DELETE" });
-      render();
+      if (await askFirst({
+        title: "Stop tracking", go: "Stop tracking", danger: true,
+        text: "Stop tracking this item? Its history stays in the log.",
+        run: () => api(`/api/inventory/${el.dataset.itemRemove}`,
+                       { method: "DELETE" }) })) render();
     }));
   // (An input named "name" is shadowed by form.name, so read it directly.)
   $("#inv-add-staple")?.addEventListener("submit", (e) => {
@@ -1524,7 +1600,7 @@ function wireMain() {
     try {
       await api("/api/check-ins/mute", { method: "DELETE",
                                          body: { key: `kind:${el.dataset.ciUnmuteKind}` } });
-    } catch (e) { alert(e.message); return; }
+    } catch (e) { tell(e.message); return; }
     loadCheckIns();
   }));
   // A4: a seeded prefill (from an ask-from-anywhere entry point) lands in the
@@ -1672,14 +1748,12 @@ async function offerAccountOwner(txnId, memberId) {
   const a = res && res.account;
   if (!a || a.joint || (a.owner && a.owner.id === memberId)) return;
   const who = window.Render.userById(state.users, memberId).display_name;
-  if (!confirm(`Is "${a.label}" ${who}'s account? If so, Ledger will credit ${who} ` +
-               "for every new charge from it. Charges already in Ledger stay as they are.")) return;
-  try {
-    await api(`/api/accounts/${encodeURIComponent(a.account_id)}/owner`,
-              { method: "PUT", body: { member_id: memberId } });
-  } catch (e) {
-    alert(e.message);
-  }
+  await askFirst({
+    title: "Whose account?", go: `Yes, it's ${who}'s`,
+    text: `Is "${a.label}" ${who}'s account? If so, Ledger will credit ${who} ` +
+          "for every new charge from it. Charges already in Ledger stay as they are.",
+    run: () => api(`/api/accounts/${encodeURIComponent(a.account_id)}/owner`,
+                   { method: "PUT", body: { member_id: memberId } }) });
 }
 
 /* ---------- whose accounts sheet ---------- */
@@ -1706,7 +1780,7 @@ async function openAccountsSheet() {
         await api(`/api/accounts/${encodeURIComponent(el.dataset.acctOwner)}/owner`,
                   { method: "PUT", body: { member_id: member, joint } });
       } catch (e) {
-        alert(e.message);
+        tell(e.message);
         return;
       }
       openAccountsSheet();
@@ -1717,7 +1791,7 @@ async function openAccountsSheet() {
         await api(`/api/accounts/${encodeURIComponent(el.dataset.acctShared)}/shared`,
                   { method: "PUT", body: { shared: el.dataset.shared === "1" } });
       } catch (e) {
-        alert(e.message);
+        tell(e.message);
         return;
       }
       openAccountsSheet();
@@ -1725,8 +1799,11 @@ async function openAccountsSheet() {
 }
 
 $("#btn-txn-delete").addEventListener("click", async () => {
-  if (!state.editingTxn || !confirm("Delete this transaction?")) return;
-  await api(`/api/transactions/${state.editingTxn.id}`, { method: "DELETE" });
+  const txn = state.editingTxn;
+  if (!txn || !(await askFirst({
+    title: "Delete transaction", text: "Delete this transaction?",
+    go: "Delete", danger: true,
+    run: () => api(`/api/transactions/${txn.id}`, { method: "DELETE" }) }))) return;
   dlgTxn.close();
   render();
 });
@@ -1931,43 +2008,19 @@ formBill.addEventListener("submit", async (ev) => {
   }
 });
 
-/* ---------- delete a bill ---------- */
 // The one way a bill is deleted from the app: the Edit bill dialog and Home's
-// "Coming up" × both open this dialog (DELETE /api/bills/<id> → the delete_bill
-// verb). It's the app's own dialog, not the browser's confirm(): some embedded
-// browsers answer confirm() with "no" whatever is tapped, so OK did nothing.
-const dlgBillDel = $("#dlg-bill-del");
-const formBillDel = $("#form-bill-del");
-
-function askDeleteBill(bill) {
-  state.deletingBill = bill;
-  $("#bill-del-text").textContent = billDeletePrompt(bill);
-  $("#bill-del-error").textContent = "";
-  $("#btn-bill-del-go").disabled = false;
-  dlgBillDel.showModal();
+// "Coming up" × both land here (DELETE /api/bills/<id> → the delete_bill verb).
+async function askDeleteBill(bill) {
+  const done = await askFirst({
+    title: "Delete bill", text: billDeletePrompt(bill), go: "Delete", danger: true,
+    run: () => api(`/api/bills/${bill.id}`, { method: "DELETE" }) });
+  if (!done) return;
+  if (dlgBill.open) dlgBill.close();
+  render();
 }
 
 $("#btn-bill-delete").addEventListener("click", () => {
   if (state.editingBill) askDeleteBill(state.editingBill);
-});
-
-formBillDel.addEventListener("submit", async (ev) => {
-  if (ev.submitter && ev.submitter.value === "cancel") return;
-  ev.preventDefault();
-  const go = $("#btn-bill-del-go");
-  if (go.disabled) return;
-  go.disabled = true;   // one tap, one delete
-  try {
-    await api(`/api/bills/${state.deletingBill.id}`, { method: "DELETE" });
-    dlgBillDel.close();
-    if (dlgBill.open) dlgBill.close();
-  } catch (e) {
-    // e.g. the other person already deleted it: say so, and let the refresh
-    // below drop the stale row behind the dialog.
-    $("#bill-del-error").textContent = `Couldn't delete it: ${e.message}`;
-    go.disabled = false;
-  }
-  render();
 });
 
 const dlgPay = $("#dlg-pay");
@@ -2006,17 +2059,14 @@ function syncPayShare() {
 formPay.is_shared.addEventListener("change", syncPayShare);
 
 async function linkBillCharge(bill, txnId) {
-  if (!confirm(`Link this charge as ${bill.name} for ${monthName(bill.period)}? ` +
-               "Nothing new is logged.")) return;
-  try {
-    await api(`/api/bills/${bill.id}/link`, {
-      method: "POST", body: { period: bill.period, txn_id: txnId } });
-    if (dlgPay.open) dlgPay.close();
-    render();
-  } catch (e) {
-    if (dlgPay.open) $("#pay-error").textContent = e.message;
-    else alert(e.message);
-  }
+  if (!(await askFirst({
+    title: "Link this charge", go: "Link it",
+    text: `Link this charge as ${bill.name} for ${monthName(bill.period)}? ` +
+          "Nothing new is logged.",
+    run: () => api(`/api/bills/${bill.id}/link`, {
+      method: "POST", body: { period: bill.period, txn_id: txnId } }) }))) return;
+  if (dlgPay.open) dlgPay.close();
+  render();
 }
 
 formPay.addEventListener("submit", async (ev) => {
@@ -2040,10 +2090,11 @@ formPay.addEventListener("submit", async (ev) => {
 });
 
 async function unpayBill(billId) {
-  if (!confirm("Undo this payment? A transaction Ledger logged for it is removed; " +
-               "a linked bank charge stays in Activity.")) return;
-  await api(`/api/bills/${billId}/pay`, { method: "DELETE" });
-  render();
+  if (await askFirst({
+    title: "Undo payment", go: "Undo payment", danger: true,
+    text: "Undo this payment? A transaction Ledger logged for it is removed; " +
+          "a linked bank charge stays in Activity.",
+    run: () => api(`/api/bills/${billId}/pay`, { method: "DELETE" }) })) render();
 }
 
 // Approve one assistant-proposed change (MIRAGE F-1): confirming is a human
@@ -2217,14 +2268,11 @@ dlgTxn.addEventListener("close", async () => {
 
 async function undoSettlement(txnId, date, amount) {
   const amt = typeof amount === "number" ? fmt(amount) : amount;
-  if (!confirm(`Undo the settle-up from ${monthDay(date)} (${amt})? ` +
-               "The balance goes back to what it was, and the charges it closed count again.")) return;
-  try {
-    await api(`/api/transactions/${txnId}`, { method: "DELETE" });
-  } catch (e) {
-    alert(e.message);
-    return;
-  }
+  if (!(await askFirst({
+    title: "Undo settle-up", go: "Undo settle-up", danger: true,
+    text: `Undo the settle-up from ${monthDay(date)} (${amt})? ` +
+          "The balance goes back to what it was, and the charges it closed count again.",
+    run: () => api(`/api/transactions/${txnId}`, { method: "DELETE" }) }))) return;
   if (dlgSettle.open) dlgSettle.close();
   render();
 }
