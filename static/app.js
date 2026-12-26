@@ -652,7 +652,7 @@ receiptFile?.addEventListener("change", () => {
 // only ever sees ITS OWN current rows — otherwise a stale pool (e.g. _txns,
 // written by Activity and never cleared) let a tap on another tab resolve to a
 // pre-edit row and Save write the stale values back (CODE-REVIEW-2026-08-07 #5).
-const ROW_STASHES = ["_dash", "_recent", "_txns", "_bills", "_goals", "_goalPace",
+const ROW_STASHES = ["_dash", "_upcoming", "_recent", "_txns", "_bills", "_monthBills", "_goals", "_goalPace",
                      "_budgets", "_budgetStatus", "_inv"];
 
 async function render() {
@@ -686,6 +686,9 @@ async function renderDashboard() {
   const trend = await api(`/api/income/trend?months_back=2&anchor=${d.month}`);
   const spentPill = vsLastMonth(trend.series);
   window._dash = d;
+  // Every bill still to be paid, by real due date (the frozen dashboard payload
+  // carries neither exact dates nor bills due in another month).
+  const upcoming = await api(`/api/bills/upcoming?period=${d.month}`);
   // Pending approvals (MIRAGE F-1): two-phase changes an assistant proposed
   // that a person must approve. Failure here only costs the card, never the
   // Home render (same defensive pattern as the pantry badge).
@@ -714,7 +717,8 @@ async function renderDashboard() {
         </button>`).join("")
     : `<p class="empty">Nothing spent yet this month.</p>`;
 
-  const bills = comingUpHTML(d.unpaid_bills, new Date().getDate());
+  window._upcoming = upcoming;
+  const bills = comingUpHTML(upcoming, todayISO());
 
   const goals = d.goals.length
     ? d.goals.map((g) => {
@@ -756,7 +760,13 @@ async function renderDashboard() {
       <button type="button" class="ask-from" data-ask="month">💬 Ask about this month</button>
     </div>
     ${incomeCardHTML(inc, d.month)}
-    <div class="card"><p class="eyebrow">Coming up</p>${bills}</div>
+    <div class="card">
+      <div class="section-head">
+        <p class="eyebrow" style="margin:0">Coming up</p>
+        <button class="btn small" id="btn-add-bill">Add bill</button>
+      </div>
+      ${bills}
+    </div>
     <div class="card"><p class="eyebrow">Growing toward</p>${goals}</div>
     <div class="card"><p class="eyebrow">Recent</p>${recent}</div>`;
 }
@@ -811,11 +821,16 @@ async function renderCalendar() {
   // joined by bill id here — never merged into the money-touching rows.
   // What each paid bill actually cost comes from the bill-variance read (the
   // same derivation as the Analytics card), so /api/bills stays byte-frozen.
-  const [bills, payRows, variance, cands] = await Promise.all([
-    api("/api/bills"), api("/api/bills/pay-details"),
+  const [bills, upcoming, payRows, variance, cands] = await Promise.all([
+    api("/api/bills"), api("/api/bills/upcoming"), api("/api/bills/pay-details"),
     api("/api/analytics/bill-variance").catch(() => null),
     api("/api/bills/candidates").catch(() => null)]);
-  window._bills = bills;
+  // "Your bills" also lists what this month's rows leave out: bills that start
+  // later, and unpaid one-time bills from an earlier month.
+  const shown = new Set(bills.map((b) => b.id));
+  const allBills = [...bills, ...upcoming.filter((b) => !shown.has(b.id))];
+  window._bills = allBills;
+  window._monthBills = bills;
   const details = Object.fromEntries(payRows.map((d) => [d.id, d]));
   window._billDetails = details;
   const actuals = variance
@@ -836,7 +851,7 @@ async function renderCalendar() {
     </div>
     <div id="cal-grid">${gridHTML}</div>
     ${calendarAgendaHTML(bills, todayISO(), thisMonthISO(), details, actuals, candidates, open.has("agenda"))}
-    ${billsManageHTML(bills, open.has("manage"))}`;
+    ${billsManageHTML(allBills, open.has("manage"))}`;
 }
 
 // Drop-downs (native <details data-fold="...">), closed until tapped so a tab
@@ -882,7 +897,7 @@ async function onCalGridClick(e) {
     state.calDay = state.calDay === d ? null : d;
   }
   const want = `${state.calMonth}/${state.calDay}`;
-  const html = await calendarGridHTML(window._bills);
+  const html = await calendarGridHTML(window._monthBills);
   // A quicker later tap wins: drop a slower fetch that finished after it.
   const holder = $("#cal-grid");
   if (holder && want === `${state.calMonth}/${state.calDay}`) holder.innerHTML = html;
@@ -1424,7 +1439,7 @@ function wireMain() {
   // Home "Coming up" rows: × asks, then deletes the bill.
   $$("[data-bill-delete]").forEach((el) =>
     el.addEventListener("click", () => {
-      const bill = (window._dash?.unpaid_bills || [])
+      const bill = (window._upcoming || [])
         .find((b) => b.id === +el.dataset.billDelete);
       if (bill) askDeleteBill(bill);
     }));
@@ -1947,8 +1962,8 @@ function billFromRecurring(idx) {
   formBill.name.value = r.merchant || "";
   if (r.amount && r.amount.cents != null)
     formBill.amount.value = (r.amount.cents / 100).toFixed(2);   // display layer only
-  if (r.predicted_next)                          // ISO date → day of month
-    formBill.due_day.value = +r.predicted_next.slice(8, 10) || "";
+  if (r.predicted_next)                          // the next charge = first due date
+    formBill.due_date.value = r.predicted_next.slice(0, 10);
   // category left blank: submit defaults it to "Bills", same as a manual add
 }
 
@@ -1956,8 +1971,22 @@ function billFromRecurring(idx) {
 const dlgBill = $("#dlg-bill");
 const formBill = $("#form-bill");
 
+// Adding asks for the exact due date and how often. Editing a recurring bill
+// keeps its "due day" (changing it must not touch which months it covers); a
+// one-time bill is edited by its date. One-time vs recurring is fixed once saved.
 function openBillDialog(bill) {
   state.editingBill = bill || null;
+  const byDate = !bill || !!bill.one_time;
+  $("#bill-date-row").classList.toggle("hidden", !byDate);
+  $("#bill-day-row").classList.toggle("hidden", byDate);
+  $("#bill-repeat-row").classList.toggle("hidden", !!bill);
+  // A hidden required field would silently block Save; disabled ones don't.
+  formBill.due_date.disabled = !byDate;
+  formBill.due_day.disabled = byDate;
+  $("#bill-amount-label").textContent = byDate ? "Amount" : "Usual amount";
+  $("#btn-bill-save").disabled = false;
+  formBill.due_date.value = bill && bill.one_time ? bill.due_date : "";
+  formBill.repeat.value = "monthly";
   $("#bill-title").textContent = bill ? "Edit bill" : "Add bill";
   $("#btn-bill-delete").classList.toggle("hidden", !bill);
   $("#bill-error").textContent = "";
@@ -1975,12 +2004,17 @@ function openBillDialog(bill) {
 formBill.addEventListener("submit", async (ev) => {
   if (ev.submitter && ev.submitter.value === "cancel") return;
   ev.preventDefault();
+  const save = $("#btn-bill-save");
+  if (save.disabled) return;
+  save.disabled = true;   // one tap, one bill
   const body = {
     name: formBill.name.value,
     amount: formBill.amount.value,
-    due_day: +formBill.due_day.value,
     category: formBill.category.value || "Bills",
   };
+  if (formBill.due_date.disabled) body.due_day = +formBill.due_day.value;
+  else body.due_date = formBill.due_date.value;
+  if (!state.editingBill) body.one_time = formBill.repeat.value === "once";
   const payUrl = formBill.pay_url.value.trim();
   const autopay = formBill.autopay.checked;
   const prev = state.editingBillDetails;
@@ -1998,6 +2032,7 @@ formBill.addEventListener("submit", async (ev) => {
       : !!payUrl || autopay;
     if (changed) {
       state.editingBill = saved;   // a retry after a bad link edits, not re-creates
+      $("#bill-repeat-row").classList.add("hidden");   // ...and it's fixed by now
       await api(`/api/bills/${saved.id}/pay-details`, {
         method: "PUT", body: { pay_url: payUrl, autopay } });
     }
@@ -2005,6 +2040,7 @@ formBill.addEventListener("submit", async (ev) => {
     render();
   } catch (e) {
     $("#bill-error").textContent = e.message;
+    save.disabled = false;
   }
 });
 
@@ -2031,7 +2067,7 @@ function openPayDialog(billId) {
   state.payingBill = bill;
   $("#pay-error").textContent = "";
   $("#pay-summary").textContent =
-    `${bill.name} for ${monthName(bill.period)} — usually ${fmt(bill.amount)}.`;
+    `${bill.name} for ${monthName(bill.period)} — ${bill.one_time ? "" : "usually "}${fmt(bill.amount)}.`;
   formPay.amount.value = bill.amount;
   formPay.is_shared.checked = true;
   formPay.payer_share_pct.value = 50;
@@ -2080,6 +2116,7 @@ formPay.addEventListener("submit", async (ev) => {
         is_shared: formPay.is_shared.checked,
         payer_share_pct: formPay.is_shared.checked ? formPay.payer_share_pct.value : 50,
         amount: formPay.amount.value,
+        period: state.payingBill.period,
       },
     });
     dlgPay.close();
@@ -2090,11 +2127,14 @@ formPay.addEventListener("submit", async (ev) => {
 });
 
 async function unpayBill(billId) {
+  // Read the month before asking: a failed try re-renders, which clears _bills.
+  const { period } = window._bills.find((b) => b.id === billId);
   if (await askFirst({
     title: "Undo payment", go: "Undo payment", danger: true,
     text: "Undo this payment? A transaction Ledger logged for it is removed; " +
           "a linked bank charge stays in Activity.",
-    run: () => api(`/api/bills/${billId}/pay`, { method: "DELETE" }) })) render();
+    run: () => api(`/api/bills/${billId}/pay?period=${period}`,
+                   { method: "DELETE" }) })) render();
 }
 
 // Approve one assistant-proposed change (MIRAGE F-1): confirming is a human

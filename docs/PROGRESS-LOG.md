@@ -4777,3 +4777,36 @@ Not changed: six native `prompt()` text boxes (budget limit; pantry match,
 store, need-by, snooze, cadence). Frontend only. Suite **927** OK, render
 **252** (the check now covers all of app.js; failed on the old code first), GATE
 PASS zero-diff. All 12 driven in the browser, Cancel then confirm, unstubbed.
+
+**Dec 26, 2026 — Coming up: Add bill, exact due dates, one-time bills
+(migration #023, on `claude/adoring-bouman-8a22c6`, NOT deployed).** Home's
+Coming up card has an Add bill button: name, amount, exact due date, recurring
+or one-time. Overdue rows say when ("overdue · Dec 23"); upcoming rows and the
+delete × are unchanged. A bill used to be only "day N, every month, forever", so
+#023 adds `bills.start_period` (NULL = every month, every existing row) and
+`bills.one_time`; the exact date is `start_period` + `due_day`, stored once. A
+recurring bill needs the start too: added in December for Jan 15, it must not
+read as overdue for December. Which months a bill is due in is one rule
+(`derivations.BILL_DUE_IN_SQL` / `bill_due_in`), used by the bill list,
+dashboard, snapshot, variance, looks-paid, .ics feed, check-ins and both payment
+verbs. New `upcoming_bills` + `GET /api/bills/upcoming` feed Home, sorted by real
+date; an unpaid one-time bill stays listed after its month ends, and the
+cash-flow forecast counts it in its own month and in the current month only.
+Duplicates: with a due date, `create_bill` refuses a same-name bill due in the
+same month; the v1 `due_day`-only payload (Ask) is unchanged and has no such
+check. Recurring `/api/bills` rows keep the frozen shape; only one-time rows
+add `one_time`/`due_date`. "Track as bill" now pre-fills the next predicted
+charge date, so the bill starts then. Tests: `tests/test_bill_schedule.py` (25,
+failed first) + 3 render checks; suite **952** OK, render **255**, GATE PASS by
+enumeration (sole diff schema_version 22→23) on synthetic seed-42 dev.db.
+Browser-checked at 375px on synthetic data: one-time, recurring and overdue adds,
+refresh, duplicate refusal, edit, pay, delete.
+
+**Dec 26, 2026 — The two entries above, recovered onto one branch
+(`claude/recover-dialogs-add-bill`, NOT merged or deployed).** Both worktrees
+were lost uncommitted; the edits were replayed from the session records onto
+`9980b61`. One place was rewritten because both had changed it: `unpayBill` in
+`app.js` now asks through `askFirst()` AND undoes the bill's own month, read
+before the dialog opens (a failed try re-renders, which clears `_bills`).
+Combined: suite **952** OK, render **255**, GATE PASS by enumeration (sole diff
+schema_version 22→23) on synthetic seed-42 dev.db.

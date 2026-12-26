@@ -488,7 +488,8 @@
     const billRows = bills.length
       ? `<ul class="list">${bills.map((b) => `
           <li><div class="grow"><div class="title">${esc(b.name)}</div>
-            <div class="sub">due day ${b.due_day}</div></div>
+            <div class="sub">${b.due_date && !b.due_date.startsWith(f.period)
+              ? `due ${shortDate(b.due_date)}` : `due day ${b.due_day}`}</div></div>
             <span class="amt amount">${amt(b.amount)}</span></li>`).join("")}</ul>`
       : `<p class="empty">No bills left to pay this month.</p>`;
     return `<div class="card">
@@ -2380,7 +2381,9 @@
 
   // One Bills-tab row. Pure: paid_this_period picks the "paid" badge + Undo vs
   // the Mark-paid button; the icon falls back to the bill name when the bill
-  // carries no category. The section-head + empty state stay in app.js, as with
+  // carries no category. A one-time bill shows its date, and a recurring bill
+  // that hasn't started yet (the only other row with a due_date here) says when
+  // it does. The section-head + empty state stay in app.js, as with
   // txnRow — this is just the row.
   function billRowHTML(b) {
     const action = b.paid_this_period
@@ -2392,7 +2395,10 @@
           <span class="ic">${catEmoji(b.category || b.name)}</span>
           <div class="grow tap" data-bill-edit="${b.id}">
             <div class="title">${esc(b.name)}</div>
-            <div class="sub">${esc(b.category)} · due the ${ord(b.due_day)}</div>
+            <div class="sub">${esc(b.category)} · ${b.one_time
+              ? `due ${shortDate(b.due_date)} · one-time`
+              : b.due_date ? `starts ${shortDate(b.due_date)}`
+              : `due the ${ord(b.due_day)}`}</div>
           </div>
           <span class="amt amount">${fmt(b.amount)}</span>
           ${action}
@@ -2400,19 +2406,28 @@
   }
 
   // Home's "Coming up" card body: the month's unpaid bills, each with a × that
-  // deletes the bill. Pure and clock-free: todayDay (day of month) is injected.
+  // deletes the bill. Rows are /api/bills/upcoming's, already in due-date order.
+  // Pure and clock-free: todayISO is injected. An overdue badge carries its date
+  // ("overdue · Dec 23"); a bill due this month reads "due the 22nd", one due in
+  // another month spells the date out.
   // The status badge sits under the name, not beside it, so on a phone the name
   // next to the × stays readable. app.js asks with billDeletePrompt first.
-  function comingUpHTML(bills, todayDay) {
+  function comingUpHTML(bills, todayISO) {
+    const when = (iso) => {      // add the year once "Jan 5" could mean two of them
+      const [y, m] = iso.split("-").map(Number), [ty, tm] = todayISO.split("-").map(Number);
+      return shortDate(iso) + (Math.abs((y - ty) * 12 + m - tm) >= 11 ? `, ${y}` : "");
+    };
     if (!bills.length) return `<p class="empty">All bills paid this month 🎉</p>`;
     return `<ul class="list">${bills.map((b) => {
-      const late = b.due_day < todayDay;
+      const late = b.due_date < todayISO;
+      const due = late ? "" : b.due_date.slice(0, 7) === todayISO.slice(0, 7)
+        ? `due the ${ord(b.due_day)}` : `due ${when(b.due_date)}`;
       return `
         <li>
           <span class="ic">${catEmoji(b.category || b.name)}</span>
           <div class="grow">
             <div class="title">${esc(b.name)}</div>
-            <div class="sub"><span class="badge ${late ? "overdue" : "due"}">${late ? "overdue" : "upcoming"}</span> due the ${ord(b.due_day)}</div>
+            <div class="sub"><span class="badge ${late ? "overdue" : "due"}">${late ? `overdue · ${when(b.due_date)}` : "upcoming"}</span>${due && ` ${due}`}</div>
           </div>
           <span class="amt amount">${fmt(b.amount)}</span>
           <button type="button" class="row-x" data-bill-delete="${Number(b.id)}"
@@ -2421,9 +2436,13 @@
     }).join("")}</ul>`;
   }
 
-  // Plain text for the delete dialog. A bill is a monthly definition, so deleting it
-  // from one month's list removes it from every month: say so before the tap.
+  // Plain text for the delete dialog. A recurring bill is a monthly definition, so
+  // deleting it from one month's list removes it from every month: say so before
+  // the tap.
   function billDeletePrompt(bill) {
+    if (bill.one_time)
+      return `Delete ${bill.name}? It's a one-time bill, so nothing else changes. ` +
+        "Past payments stay in Activity.";
     return `Delete ${bill.name}? It stops showing up every month, not just this one. ` +
       "Past payments stay in Activity.";
   }
