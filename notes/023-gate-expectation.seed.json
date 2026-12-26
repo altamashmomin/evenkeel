@@ -1,0 +1,6 @@
+{
+  "note": "Migration #023 (bills.start_period + bills.one_time -- a bill can have an exact due date and be one-time). Adds TWO columns to the existing bills table (start_period nullable, one_time NOT NULL DEFAULT 0): no new table and no new rows, so the only row-count change is the schema_version record the migration itself inserts. Every existing bill reads NULL / 0, which means 'every month' exactly as before, so the who-owes-whom balance and every monthly total are byte-identical -- they are deliberately absent from this list.",
+  "diffs": [
+    {"path": "row_counts.schema_version", "old": 22, "new": 23}
+  ]
+}

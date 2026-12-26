@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
+import derivations
 from derivations import CHECK_IN_KINDS, compute_balance
 
 
@@ -611,10 +612,18 @@ def settle_up(db, actor, data):
         "SELECT * FROM transactions WHERE id = ?", (txn_id,)).fetchone()
 
 
+def _check_bill_due_in(bill, period):
+    """A payment must land on a month the bill is due in (#023), or it would
+    be recorded where no screen looks for it."""
+    if not derivations.bill_due_in(bill, period):
+        raise ActionError(f"{bill['name']} isn't due in {period}")
+
+
 def mark_bill_paid(db, actor, bill_id, data, default_paid_by):
     """Mark a bill paid for a period and record it as a transaction.
 
-    validate — active bill exists (NotFound otherwise), period shape,
+    validate — active bill exists (NotFound otherwise), period shape, the
+    bill is due in that period (default: this month, or a one-time bill's own),
     no duplicate payment for the period, payer is an active member,
     share fields well-formed. Messages and check order are the deployed
     route's, frozen.
@@ -631,9 +640,10 @@ def mark_bill_paid(db, actor, bill_id, data, default_paid_by):
             "SELECT * FROM bills WHERE id = ? AND active = 1", (bill_id,)).fetchone()
         if bill is None:
             raise NotFound("not found")
-        period = data.get("period") or current_period()
+        period = data.get("period") or derivations.bill_period(bill, current_period())
         if len(period) != 7 or period[4] != "-":
             raise ActionError("period must be YYYY-MM")
+        _check_bill_due_in(bill, period)
         if db.execute("SELECT id FROM bill_payments WHERE bill_id = ? AND period = ?",
                       (bill_id, period)).fetchone():
             raise ActionError("already marked paid for this period")
@@ -693,7 +703,8 @@ def mark_bill_paid(db, actor, bill_id, data, default_paid_by):
 def unmark_bill_paid(db, actor, bill_id, period):
     """Undo a bill payment for a period.
 
-    validate — a payment for (bill, period) exists (NotFound otherwise).
+    validate — a payment for (bill, period) exists (NotFound otherwise); a
+    one-time bill's payment is always the one on its own month.
     edit — one transaction. When the payment's transaction is the one
     mark_bill_paid logged (source 'bill'): remove any links referencing it
     (invariant 5: links are metadata and revert with it), its split rows,
@@ -704,13 +715,15 @@ def unmark_bill_paid(db, actor, bill_id, period):
     Returns {"kept_transaction": id or None}.
     """
     with action_transaction(db):
+        bill = db.execute("SELECT * FROM bills WHERE id = ?", (bill_id,)).fetchone()
+        if bill is not None:
+            period = derivations.bill_period(bill, period)
         payment = db.execute(
             "SELECT * FROM bill_payments WHERE bill_id = ? AND period = ?",
             (bill_id, period)).fetchone()
         if payment is None:
             raise NotFound("no payment for this period")
         txn_id = payment["txn_id"]
-        bill = db.execute("SELECT * FROM bills WHERE id = ?", (bill_id,)).fetchone()
         txn = (db.execute("SELECT id, source FROM transactions WHERE id = ?",
                           (txn_id,)).fetchone() if txn_id else None)
         # Only the transaction mark_bill_paid itself logged (source 'bill') is
@@ -742,7 +755,7 @@ def link_bill_payment(db, actor, bill_id, data):
     before the call.
 
     validate — an active bill with this id exists (NotFound otherwise); period
-    shape (YYYY-MM); txn_id is an integer id; no payment exists for the period;
+    shape (YYYY-MM) and the bill is due in it; txn_id is an integer id; no payment exists for the period;
     the transaction exists (NotFound otherwise); it is money going out
     (direction 'out'), not a settlement and not marked as a transfer; and it
     doesn't already pay a bill (one charge pays one bill for one month).
@@ -756,9 +769,10 @@ def link_bill_payment(db, actor, bill_id, data):
             "SELECT * FROM bills WHERE id = ? AND active = 1", (bill_id,)).fetchone()
         if bill is None:
             raise NotFound("not found")
-        period = data.get("period") or current_period()
+        period = data.get("period") or derivations.bill_period(bill, current_period())
         if not isinstance(period, str) or len(period) != 7 or period[4] != "-":
             raise ActionError("period must be YYYY-MM")
+        _check_bill_due_in(bill, period)
         txn_id = data.get("txn_id")
         if isinstance(txn_id, bool) or not isinstance(txn_id, int) or txn_id <= 0:
             raise ActionError("txn_id must be a transaction id")
@@ -789,13 +803,49 @@ def link_bill_payment(db, actor, bill_id, data):
     return bill, period
 
 
+def _split_due_date(raw):
+    """An exact due date as its stored pair: (start_period, due_day)."""
+    iso = parse_iso_date(raw, "due date")
+    return iso[:7], int(iso[8:10])
+
+
+def _refuse_duplicate_bill(db, name, one_time, start_period, due_day):
+    """Refuse a bill that would be owed twice: an active bill with the same
+    name (case and spacing ignored) that is due in a month the new one is also
+    due in. Two one-time bills only clash on the same date, since two car
+    repairs in one month are two bills."""
+    key = " ".join(name.split()).casefold()
+    for b in db.execute("SELECT * FROM bills WHERE active = 1"):
+        if " ".join(b["name"].split()).casefold() != key:
+            continue
+        if one_time and b["one_time"]:
+            clash = (b["start_period"], b["due_day"]) == (start_period, due_day)
+        elif one_time:
+            clash = derivations.bill_due_in(b, start_period)
+        elif b["one_time"]:
+            clash = start_period <= b["start_period"]
+        else:
+            clash = True
+        if clash:
+            kind = "one-time" if b["one_time"] else "recurring"
+            raise ActionError(
+                f"you already have a {kind} bill called {b['name']} — edit that "
+                "one, or give this one a different name")
+
+
 def create_bill(db, actor, data):
-    """Create a recurring-bill definition (not a transaction — bills are
-    what mark_bill_paid later turns into one).
+    """Create a bill definition (not a transaction — bills are what
+    mark_bill_paid later turns into one). With `due_date` (YYYY-MM-DD) it is
+    due on that exact date: once if `one_time`, else monthly from then on.
+    With only `due_day` it is due every month (the v1 payload, whose
+    behaviour is frozen, including no duplicate check).
 
     validate — name required; amount and due_day parsed together, frozen
     message on either failing to parse; then amount positive, then due_day
     in range — check order and messages are the deployed route's, frozen.
+    `due_date` is a real date; `one_time` is a boolean and needs `due_date`;
+    with a `due_date`, no active bill of the same name is due in the same
+    month (_refuse_duplicate_bill).
     edit — one transaction: the bill row and the audit row carrying the
     created shape.
     side effects — none yet.
@@ -805,9 +855,17 @@ def create_bill(db, actor, data):
         name = (data.get("name") or "").strip()
         if not name:
             raise ActionError("name is required")
+        one_time = data.get("one_time", False)
+        if not isinstance(one_time, bool):
+            raise ActionError("one_time must be true or false")
+        start_period, due_day = None, data.get("due_day")
+        if data.get("due_date"):
+            start_period, due_day = _split_due_date(data["due_date"])
+        elif one_time:
+            raise ActionError("a one-time bill needs a due date")
         try:
             cents = to_cents(data.get("amount"))
-            due_day = int(data.get("due_day"))
+            due_day = int(due_day)
         except (ValueError, TypeError):
             raise ActionError("invalid amount or due day")
         if cents <= 0:
@@ -815,9 +873,12 @@ def create_bill(db, actor, data):
         if not (1 <= due_day <= 31):
             raise ActionError("due day must be between 1 and 31")
         category = (data.get("category") or "Bills").strip()[:60] or "Bills"
+        if start_period is not None:
+            _refuse_duplicate_bill(db, name[:100], one_time, start_period, due_day)
         cur = db.execute(
-            "INSERT INTO bills (name, amount_cents, due_day, category) VALUES (?, ?, ?, ?)",
-            (name[:100], cents, due_day, category),
+            "INSERT INTO bills (name, amount_cents, due_day, category, "
+            "start_period, one_time) VALUES (?, ?, ?, ?, ?, ?)",
+            (name[:100], cents, due_day, category, start_period, int(one_time)),
         )
         bill = db.execute(
             "SELECT * FROM bills WHERE id = ?", (cur.lastrowid,)).fetchone()
@@ -835,7 +896,10 @@ def update_bill(db, actor, bill_id, data):
     on either failing to parse; then one combined positive-amount-or-
     valid-range check — the deployed route uses a single message for both
     of those, distinct from create_bill's two separate messages, and that
-    asymmetry is preserved rather than "fixed."
+    asymmetry is preserved rather than "fixed." An optional `due_date` moves
+    the bill's exact date (its month and day); refused if the bill has a
+    payment on a month it would no longer be due in. Whether a bill is
+    one-time is fixed at creation.
     edit — one transaction: the updated row and the audit row recording
     the before-image and the applied fields.
     side effects — none yet.
@@ -848,17 +912,27 @@ def update_bill(db, actor, bill_id, data):
             raise NotFound("not found")
         name = (data.get("name") or existing["name"]).strip()[:100]
         category = (data.get("category") or existing["category"]).strip()[:60]
+        start_period, due_day = existing["start_period"], data.get("due_day", existing["due_day"])
+        if data.get("due_date"):
+            start_period, due_day = _split_due_date(data["due_date"])
         try:
             cents = to_cents(data["amount"]) if "amount" in data else existing["amount_cents"]
-            due_day = int(data.get("due_day", existing["due_day"]))
+            due_day = int(due_day)
         except (ValueError, TypeError):
             raise ActionError("invalid amount or due day")
         if cents <= 0 or not (1 <= due_day <= 31):
             raise ActionError("invalid amount or due day")
+        if start_period != existing["start_period"]:
+            moved = {"start_period": start_period, "one_time": existing["one_time"]}
+            for p in db.execute("SELECT period FROM bill_payments WHERE bill_id = ?",
+                                (bill_id,)).fetchall():
+                if not derivations.bill_due_in(moved, p["period"]):
+                    raise ActionError(
+                        f"undo this bill's {p['period']} payment before moving its date")
         db.execute(
-            "UPDATE bills SET name = ?, amount_cents = ?, due_day = ?, category = ? "
-            "WHERE id = ?",
-            (name, cents, due_day, category, bill_id),
+            "UPDATE bills SET name = ?, amount_cents = ?, due_day = ?, category = ?, "
+            "start_period = ? WHERE id = ?",
+            (name, cents, due_day, category, start_period, bill_id),
         )
         bill = db.execute(
             "SELECT * FROM bills WHERE id = ?", (bill_id,)).fetchone()

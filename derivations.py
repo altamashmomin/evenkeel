@@ -452,6 +452,61 @@ def anomaly_flags(db, month=None, threshold_pct=50, min_delta_cents=2000):
     return out
 
 
+# Which months a bill is due in (migration #023), as one SQL condition with the
+# period bound twice (bill_due_in is the same rule for a row in hand). No start
+# month = every month, the meaning every pre-#023 bill keeps; a one-time bill is
+# due only in its month; a recurring one from its start month on. Column names
+# are unqualified: only `bills` has them.
+BILL_DUE_IN_SQL = ("(start_period IS NULL OR start_period = ? "
+                   "OR (one_time = 0 AND start_period < ?))")
+
+
+def bill_due_in(bill, period):
+    """BILL_DUE_IN_SQL for a bill row already in hand."""
+    start = bill["start_period"]
+    return (start is None or start == period
+            or (not bill["one_time"] and start < period))
+
+
+def bill_period(bill, period):
+    """The month a payment of `bill` belongs to when a caller means `period`:
+    a one-time bill only has its own month."""
+    return bill["start_period"] if bill["one_time"] else period
+
+
+def upcoming_bills(db, period=None):
+    """Every active bill still to be paid, once each, seen from `period` (the
+    viewer's current month) and sorted by its real due date — Home's "Coming
+    up". For each bill the row is:
+      - this month's occurrence, if it's due this month;
+      - a one-time bill's own date, whenever that is: an unpaid one from an
+        earlier month stays (still owed) until it's paid or deleted;
+      - a recurring bill's first date, if it hasn't started yet.
+    A bill already paid for that month is left out. A recurring bill's unpaid
+    EARLIER months are not carried, as before.
+
+    Reads bills and bill_payments, never transactions. `period` defaults to
+    None (returns []) purely so the tripwire can call it bare. Integer cents;
+    stores nothing."""
+    if period is None:
+        return []
+    paid = {(r["bill_id"], r["period"]) for r in db.execute(
+        "SELECT bill_id, period FROM bill_payments")}
+    out = []
+    for b in db.execute("SELECT * FROM bills WHERE active = 1"):
+        p = period if bill_due_in(b, period) else b["start_period"]
+        if (b["id"], p) in paid:
+            continue
+        out.append({
+            "bill_id": b["id"], "name": b["name"], "category": b["category"],
+            "amount_cents": b["amount_cents"], "due_day": b["due_day"],
+            "period": p, "one_time": bool(b["one_time"]),
+            "due_date": _clamped_due_date(p, b["due_day"]).isoformat(),
+        })
+    out.sort(key=lambda r: (r["due_date"], r["name"]))
+    return out
+
+
 def bill_variance(db, period=None):
     """Defined bill amount vs what was actually paid, per active bill, for a
     period (analytics #12): each bill's defined amount, the actual amount of
@@ -465,13 +520,13 @@ def bill_variance(db, period=None):
     every bill reads unpaid) purely so the tripwire can call it with just
     `db`; real callers always pass a period."""
     rows = db.execute(
-        """SELECT b.id, b.name, b.amount_cents AS defined_cents, b.due_day,
+        f"""SELECT b.id, b.name, b.amount_cents AS defined_cents, b.due_day,
                   b.category, t.amount_cents AS actual_cents
            FROM bills b
            LEFT JOIN bill_payments bp ON bp.bill_id = b.id AND bp.period = ?
            LEFT JOIN transactions t ON t.id = bp.txn_id
-           WHERE b.active = 1
-           ORDER BY b.due_day, b.name""", (period,)).fetchall()
+           WHERE b.active = 1 AND {BILL_DUE_IN_SQL}
+           ORDER BY b.due_day, b.name""", (period, period, period)).fetchall()
     out = []
     for r in rows:
         actual = r["actual_cents"]
@@ -583,11 +638,11 @@ def bill_payment_candidates(db, period=None):
     if period is None:
         return []
     bills = db.execute(
-        """SELECT b.id, b.name, b.amount_cents, b.due_day FROM bills b
-           WHERE b.active = 1 AND NOT EXISTS (
+        f"""SELECT b.id, b.name, b.amount_cents, b.due_day FROM bills b
+           WHERE b.active = 1 AND {BILL_DUE_IN_SQL} AND NOT EXISTS (
                SELECT 1 FROM bill_payments bp
                WHERE bp.bill_id = b.id AND bp.period = ?)
-           ORDER BY b.due_day, b.name""", (period,)).fetchall()
+           ORDER BY b.due_day, b.name""", (period, period, period)).fetchall()
     pairs = []
     for bill in bills:
         last = db.execute(
@@ -630,14 +685,17 @@ def bill_payment_candidates(db, period=None):
     return out
 
 
-def cash_flow_forecast(db, period=None):
+def cash_flow_forecast(db, period=None, current=None):
     """Projected month-end NET CASH FLOW for `period` — a conservative floor
     (analytics Tier B #14): where this month lands if the only thing left to
     happen is the bills still unpaid.
 
     net_so_far = income_summary(period).net_cash_flow (true income − spend,
     month-to-date, refund-netted). bills_remaining = this period's active bills
-    NOT yet paid (from bill_variance) — the known upcoming OUTFLOWS.
+    NOT yet paid (from bill_variance) — the known upcoming OUTFLOWS. When
+    `period` is the `current` month, one-time bills from an earlier month that
+    are still unpaid (from upcoming_bills) count too: they are owed now. Any
+    other month leaves them out, so browsing ahead never counts one twice.
     projected_net = net_so_far − bills_remaining.
 
     Deliberately a FLOOR, and honest about its limits:
@@ -655,17 +713,24 @@ def cash_flow_forecast(db, period=None):
     income_summary) purely so it's callable bare; real callers pass a month."""
     inc = income_summary(db, period)
     net_so_far = inc["net_cash_flow_cents"]
-    remaining = sorted((b for b in bill_variance(db, period) if not b["paid"]),
-                       key=lambda b: (b["due_day"], b["name"]))
-    bills_remaining_cents = sum(b["defined_cents"] for b in remaining)
+    carried = ([b for b in upcoming_bills(db, period) if b["period"] < period]
+               if period == current else [])
+    remaining = [{"bill_id": b["bill_id"], "name": b["name"], "due_day": b["due_day"],
+                  "due_date": b["due_date"], "amount_cents": b["amount_cents"]}
+                 for b in carried]
+    remaining += [{"bill_id": b["bill_id"], "name": b["name"], "due_day": b["due_day"],
+                   "due_date": (_clamped_due_date(period, b["due_day"]).isoformat()
+                                if period else None),
+                   "amount_cents": b["defined_cents"]}
+                  for b in sorted((b for b in bill_variance(db, period) if not b["paid"]),
+                                  key=lambda b: (b["due_day"], b["name"]))]
+    bills_remaining_cents = sum(b["amount_cents"] for b in remaining)
     return {
         "period": period,
         "income_so_far_cents": inc["true_income_cents"],
         "spend_so_far_cents": inc["month_spend_cents"],
         "net_so_far_cents": net_so_far,
-        "bills_remaining": [{"bill_id": b["bill_id"], "name": b["name"],
-                             "due_day": b["due_day"],
-                             "amount_cents": b["defined_cents"]} for b in remaining],
+        "bills_remaining": remaining,
         "bills_remaining_cents": bills_remaining_cents,
         "projected_net_cents": net_so_far - bills_remaining_cents,
     }
@@ -1835,8 +1900,8 @@ def calendar_events(db, as_of=None, months_ahead=3):
     every fetch, so it can never drift from the app (hard rule 4).
 
     Three kinds, each traced to the derivation the SPA already trusts:
-    - bill: every ACTIVE bill expanded to one occurrence per month for the
-      `months_ahead` months starting at as_of's month (current month included
+    - bill: every ACTIVE bill expanded to one occurrence per month it is due in
+      (bill_due_in) for the `months_ahead` months starting at as_of's month (current month included
       even when the due day has passed — a paid bill shows its ✓). `paid` is
       the existence of the (bill, period) row in bill_payments; amounts are
       the bill's DEFINED cents (no transactions read). `autopay` (#017) lets
@@ -1863,9 +1928,10 @@ def calendar_events(db, as_of=None, months_ahead=3):
     paid = {(r["bill_id"], r["period"]) for r in db.execute(
         f"SELECT bill_id, period FROM bill_payments WHERE period IN ({marks})",
         periods)}
-    for b in db.execute("SELECT id, name, amount_cents, due_day, autopay FROM bills "
-                        "WHERE active = 1 ORDER BY due_day, name"):
+    for b in db.execute("SELECT * FROM bills WHERE active = 1 ORDER BY due_day, name"):
         for period in periods:
+            if not bill_due_in(b, period):
+                continue
             events.append({
                 "kind": "bill", "uid": f"ledger-bill-{b['id']}-{period}",
                 "date": _clamped_due_date(period, b["due_day"]).isoformat(),
@@ -2383,7 +2449,8 @@ def check_ins(db, as_of=None, mutes=None, now=None, member_id=None,
       bill_due        active, not-autopay bill unpaid for its month, due within
                       CHECK_IN_BILL_SOON_DAYS or already past due this month
                       (the Calendar's own months: this one, plus next month's
-                      first days). Not raised when a charge looks like it paid it.
+                      first days), or an unpaid one-time bill from any
+                      earlier month. Not raised when a charge looks like it paid it.
       bill_looks_paid bill_payment_candidates — "a charge looks like it paid
                       rent; link it?" (any bill, autopay included).
       budget          budget_status for this month at >= 90% (near) or over.
@@ -2422,10 +2489,13 @@ def check_ins(db, as_of=None, mutes=None, now=None, member_id=None,
         for c in bill_payment_candidates(db, p):
             looks_paid[(c["bill_id"], p)] = c
     paid = {(r["bill_id"], r["period"]) for r in db.execute(
-        "SELECT bill_id, period FROM bill_payments WHERE period IN (?, ?)", periods)}
-    for b in db.execute("SELECT id, name, amount_cents, due_day, autopay FROM bills "
-                        "WHERE active = 1 ORDER BY due_day, name"):
-        for p in periods:
+        "SELECT bill_id, period FROM bill_payments")}
+    for b in db.execute("SELECT * FROM bills WHERE active = 1 ORDER BY due_day, name"):
+        if b["one_time"] and b["start_period"] < period:
+            due_in = (b["start_period"],)          # still owed from before
+        else:
+            due_in = tuple(p for p in periods if bill_due_in(b, p))
+        for p in due_in:
             if (b["id"], p) in paid:
                 continue
             due = _clamped_due_date(p, b["due_day"])
@@ -2441,7 +2511,7 @@ def check_ins(db, as_of=None, mutes=None, now=None, member_id=None,
                 continue
             if b["autopay"]:
                 continue
-            if p == period and days < 0:
+            if days < 0:
                 level = "overdue"
             elif 0 <= days <= CHECK_IN_BILL_SOON_DAYS:
                 level = "soon"

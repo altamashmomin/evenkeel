@@ -26,7 +26,9 @@ import ontology
 import receipt_reader
 from actions import (active_members, current_period, payer_share_pct,
                      prefetch_payer_shares, to_cents)
-from derivations import (activity_digest, anomaly_flags, bill_link_options,
+from derivations import (activity_digest, anomaly_flags, BILL_DUE_IN_SQL,
+                         bill_link_options, bill_period, upcoming_bills,
+                         _clamped_due_date,
                          CHECK_IN_KINDS, check_ins,
                          bill_payment_candidates, bill_variance,
                          budget_status,
@@ -1508,7 +1510,10 @@ def cash_flow_forecast_view():
     {cents, display}. Pure read."""
     db = get_db()
     period = request.args.get("period") or current_period()
-    f = cash_flow_forecast(db, period)
+    try:
+        f = cash_flow_forecast(db, period, current_period())
+    except ValueError:
+        return bad_request("period must be YYYY-MM")
     return jsonify({
         "period": period,
         "income_so_far": money(f["income_so_far_cents"]),
@@ -1516,7 +1521,7 @@ def cash_flow_forecast_view():
         "net_so_far": money(f["net_so_far_cents"]),
         "bills_remaining": [{
             "bill_id": b["bill_id"], "name": b["name"], "due_day": b["due_day"],
-            "amount": money(b["amount_cents"]),
+            "due_date": b["due_date"], "amount": money(b["amount_cents"]),
         } for b in f["bills_remaining"]],
         "bills_remaining_total": money(f["bills_remaining_cents"]),
         "projected_net": money(f["projected_net_cents"]),
@@ -1621,7 +1626,8 @@ def household_snapshot_view():
         })
 
     bill_rows = db.execute(
-        "SELECT * FROM bills WHERE active = 1 ORDER BY due_day, name").fetchall()
+        f"SELECT * FROM bills WHERE active = 1 AND {BILL_DUE_IN_SQL} "
+        "ORDER BY due_day, name", (month, month)).fetchall()
     bills = []
     for b in bill_rows:
         paid = db.execute(
@@ -2370,10 +2376,11 @@ def calendar_link():
 # ---------------------------------------------------------------- bills
 
 def bill_to_json(db, r, period):
+    period = bill_period(r, period)
     payment = db.execute(
         "SELECT * FROM bill_payments WHERE bill_id = ? AND period = ?", (r["id"], period)
     ).fetchone()
-    return {
+    body = {
         "id": r["id"],
         "name": r["name"],
         "amount": dollars(r["amount_cents"]),
@@ -2383,6 +2390,32 @@ def bill_to_json(db, r, period):
         "paid_on": payment["paid_on"] if payment else None,
         "period": period,
     }
+    # Only on a one-time bill (#023), so a recurring row keeps the v1 shape.
+    if r["one_time"]:
+        body["one_time"] = True
+        body["due_date"] = _clamped_due_date(period, r["due_day"]).isoformat()
+    return body
+
+
+@app.get("/api/bills/upcoming")
+@login_required
+def upcoming_bills_view():
+    """Every bill still to be paid, by real due date (Home's "Coming up"),
+    from the upcoming_bills derivation. The /api/bills row plus its exact
+    `due_date` and `one_time`. Pure read."""
+    db = get_db()
+    period = request.args.get("period") or current_period()
+    try:
+        if date.fromisoformat(f"{period}-01").isoformat()[:7] != period:
+            raise ValueError(period)
+    except ValueError:
+        return bad_request("period must be YYYY-MM")
+    return jsonify([{
+        "id": b["bill_id"], "name": b["name"], "amount": dollars(b["amount_cents"]),
+        "due_day": b["due_day"], "category": b["category"],
+        "paid_this_period": False, "paid_on": None, "period": b["period"],
+        "due_date": b["due_date"], "one_time": b["one_time"],
+    } for b in upcoming_bills(db, period)])
 
 
 @app.get("/api/bills")
@@ -2390,7 +2423,9 @@ def bill_to_json(db, r, period):
 def list_bills():
     db = get_db()
     period = request.args.get("period") or current_period()
-    rows = db.execute("SELECT * FROM bills WHERE active = 1 ORDER BY due_day, name").fetchall()
+    rows = db.execute(
+        f"SELECT * FROM bills WHERE active = 1 AND {BILL_DUE_IN_SQL} "
+        "ORDER BY due_day, name", (period, period)).fetchall()
     return jsonify([bill_to_json(db, r, period) for r in rows])
 
 
@@ -2680,7 +2715,9 @@ def dashboard():
     db = get_db()
     month = request.args.get("month") or current_period()
     spending = spending_summary(db, month)[month]
-    bills = db.execute("SELECT * FROM bills WHERE active = 1 ORDER BY due_day").fetchall()
+    bills = db.execute(
+        f"SELECT * FROM bills WHERE active = 1 AND {BILL_DUE_IN_SQL} ORDER BY due_day",
+        (month, month)).fetchall()
     upcoming = [bill_to_json(db, b, month) for b in bills]
     unpaid = [b for b in upcoming if not b["paid_this_period"]]
     goals = [goal_to_json(db, r) for r in

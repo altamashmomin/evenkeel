@@ -1492,49 +1492,75 @@ check("billRowHTML escapes hostile name/category (no breakout)", () => {
 
 // ---- comingUpHTML: Home's "Coming up" card (unpaid bills + delete) ----
 const UP_BILLS = [
-  { id: 3, name: "Water Co", category: "", due_day: 4, amount: 42 },
-  { id: 5, name: "Internet", category: "Utilities", due_day: 22, amount: 60 },
+  { id: 3, name: "Water Co", category: "", due_day: 4, due_date: "2026-12-04", amount: 42 },
+  { id: 5, name: "Internet", category: "Utilities", due_day: 22, due_date: "2026-12-22", amount: 60 },
 ];
 check("comingUpHTML: a delete button per bill, named for screen readers", () => {
-  const h = R.comingUpHTML(UP_BILLS, 10);
+  const h = R.comingUpHTML(UP_BILLS, "2026-12-10");
   assert.ok(h.includes('data-bill-delete="3"') && h.includes('data-bill-delete="5"'));
   assert.strictEqual(h.split("data-bill-delete=").length - 1, 2);
   assert.ok(h.includes('aria-label="Delete Internet"'));
 });
 check("comingUpHTML keeps the row: amount, due day, overdue vs upcoming", () => {
-  const h = R.comingUpHTML(UP_BILLS, 10);
-  assert.ok(h.includes("due the 4th") && h.includes("due the 22nd"));
+  const h = R.comingUpHTML(UP_BILLS, "2026-12-10");
+  assert.ok(h.includes(">overdue · Dec 4<"), "an overdue bill says its date");
+  assert.ok(h.includes(">upcoming</span> due the 22nd"), "an upcoming one reads as before");
   assert.ok(h.includes("$42.00") && h.includes("$60.00"));
   assert.strictEqual(h.split("badge overdue").length - 1, 1);
   assert.strictEqual(h.split("badge due").length - 1, 1);
-  assert.ok(R.comingUpHTML(UP_BILLS, 4).split("badge overdue").length === 1,
+  assert.ok(R.comingUpHTML(UP_BILLS, "2026-12-04").split("badge overdue").length === 1,
     "due today is not overdue");
 });
+check("comingUpHTML: dates outside this month are spelled out, by real date", () => {
+  const h = R.comingUpHTML([
+    { id: 1, name: "Old", due_day: 29, due_date: "2026-11-29", amount: 1, one_time: true },
+    { id: 2, name: "Gym", due_day: 5, due_date: "2027-01-05", amount: 1 },
+    { id: 3, name: "Far", due_day: 5, due_date: "2028-01-05", amount: 1, one_time: true },
+  ], "2026-12-26");
+  assert.ok(h.includes(">overdue · Nov 29</span><"), "day 29 > 26, still overdue");
+  assert.ok(h.includes(">upcoming</span> due Jan 5<"), "day 5 < 26, still upcoming");
+  assert.ok(h.includes("due Jan 5, 2028<"), "a year when it could be misread");
+});
 check("comingUpHTML empty: the all-paid line, nothing to delete", () => {
-  const h = R.comingUpHTML([], 10);
+  const h = R.comingUpHTML([], "2026-12-10");
   assert.ok(h.includes("All bills paid this month") && !h.includes("data-bill-delete"));
 });
 check("comingUpHTML escapes a hostile bill name in the title and the label", () => {
   const h = R.comingUpHTML([{ id: 1, name: 'A"><img src=x>', category: "",
-    due_day: 1, amount: 1 }], 1);
+    due_day: 1, due_date: "2026-12-01", amount: 1 }], "2026-12-01");
   assert.ok(!h.includes("<img") && !h.includes('A">'));
 });
 check("billDeletePrompt names the bill and says it is every month", () => {
   const t = R.billDeletePrompt({ name: "Internet" });
   assert.ok(t.includes("Internet") && /every month/.test(t) && /Past payments stay/.test(t));
+  const once = R.billDeletePrompt({ name: "Car repair", one_time: true });
+  assert.ok(once.includes("Car repair") && !/every month/.test(once));
+});
+check("billRowHTML: a bill with an exact date shows it, others keep the day", () => {
+  const base = { id: 1, name: "Gym", category: "Bills", due_day: 5, amount: 1 };
+  assert.ok(R.billRowHTML(base).includes("due the 5th"));
+  const once = R.billRowHTML({ ...base, due_date: "2027-01-05", one_time: true });
+  assert.ok(once.includes("due Jan 5 · one-time") && !once.includes("due the 5th"));
+  assert.ok(R.billRowHTML({ ...base, due_date: "2027-01-05" }).includes("starts Jan 5"));
+});
+check("cashFlowForecastHTML dates a bill carried from an earlier month", () => {
+  const m = { cents: 100, display: "$1.00" };
+  const h = R.cashFlowForecastHTML({ period: "2027-01", projected_net: m, net_so_far: m,
+    bills_remaining_total: m, bills_remaining: [
+      { name: "Old", due_day: 23, due_date: "2026-12-23", amount: m },
+      { name: "Rent", due_day: 1, due_date: "2027-01-01", amount: m }] });
+  assert.ok(h.includes(">due Dec 23<") && h.includes("due day 1<"));
 });
 
-check("deleting a bill never depends on the browser's own confirm/alert", () => {
+check("app.js never uses the browser's own confirm()/alert()", () => {
   // Embedded browsers can answer confirm() with "no" whatever was tapped, which
-  // made OK a silent no-op. The ask and any error live in the app's own dialog.
+  // made OK a silent no-op. Questions go through askFirst, errors through tell.
   const src = require("fs").readFileSync(
     require("path").join(__dirname, "../static/app.js"), "utf8");
-  const from = src.indexOf("/* ---------- delete a bill ---------- */");
-  const to = src.indexOf('const dlgPay = $("#dlg-pay")');
-  assert.ok(from > 0 && to > from, "delete-a-bill section found");
-  const code = src.slice(from, to).replace(/\/\/.*$/gm, "");
-  assert.ok(code.includes('method: "DELETE"'), "the delete call is in this section");
-  assert.ok(!/\b(confirm|alert)\(/.test(code), "no native confirm()/alert()");
+  const hits = src.split("\n").map((l, n) => [n + 1, l.replace(/(^|\s)\/\/.*$/, "")])
+    .filter(([, l]) => /\b(confirm|alert)\s*\(/.test(l)).map(([n]) => n);
+  assert.deepStrictEqual(hits, [], "native confirm()/alert() at app.js lines");
+  assert.ok(/async function askFirst\(/.test(src) || /function askFirst\(/.test(src));
 });
 
 // ---- calendarAgendaHTML: the Calendar tab's dated bills agenda ----
