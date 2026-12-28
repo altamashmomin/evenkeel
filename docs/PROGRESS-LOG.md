@@ -4815,3 +4815,17 @@ schema_version 22→23) on synthetic seed-42 dev.db.
 live real-data gate PASS (balance and every monthly total unchanged to the cent;
 sole structural change schema_version 22→23), migration 023 applied (**live
 schema v23**), `/api/status` OK.
+
+**Dec 28, 2026 — The last useful fixes from `rework`, and the release helper
+corrected (on `claude/port-rework-fixes`, NOT deployed).** Four commits on the
+retired `rework` branch (PR #48, a Sep 8 proofread) never reached `main`. Ported:
+AGENT-DESIGN, CORE-DESIGN and migration #016's docstring now say what the code
+does (approvals last ~24 hours, and only a signed-in person can confirm); the gzip
+figures in `app.py` and `requirements.txt`; and `activity_digest`, whose
+`by_actor` / `by_action` now leave out the bank sync, so a charge someone adds by
+hand is counted on its own (`sync_writes` and `total` are unchanged). Not ported:
+the changes to `deploy/change_digest.py` and its test, both removed on Nov 5.
+`.claude/agents/ledger-release.md` compares the PR's branch with `main` instead of
+`rework`, merges by PR, and no longer says `deploy.sh` leaves `ledger-mcp` down.
+No schema, verb or money path. The digest test failed on the old code first; suite
+**952** OK, render **255**, GATE PASS zero-diff on synthetic seed-42 dev.db.

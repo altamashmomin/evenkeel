@@ -37,14 +37,22 @@ go/no-go with the exact commands — you are the pre-flight, not the pilot.
 
 ## Step 1 — classify the increment
 
-Diff what's shipping and decide the category (it dictates everything after):
+Diff what's shipping and decide the category (it dictates everything after).
+Increments live on `claude/<topic>` branches cut from `main`. **`rework` is
+retired: never compare against it or ship from it.**
 
 ```bash
 git fetch origin -q
-git log --oneline origin/main..origin/rework          # what's ahead of deployed main
-git diff --stat origin/main..origin/rework
-git diff --name-only origin/main..origin/rework -- migrations/   # blank = no migration
+BRANCH=origin/claude/<topic>                           # the PR being shipped
+git log --oneline origin/main..$BRANCH                 # its commits not on main yet
+git diff --stat origin/main...$BRANCH                  # three dots: only this branch's changes
+git diff --name-only origin/main...$BRANCH -- migrations/   # blank = no migration
 ```
+
+If the PR is already merged, what ships is everything on `origin/main` since the
+last completed deploy. The Pi records that commit in `.deployed-sha`; off the Pi,
+use the last DEPLOYED entry in `docs/PROGRESS-LOG.md`. Then compare
+`<deployed_sha>..origin/main`, and say so if more than one increment is waiting.
 
 - **Migration increment** (a `migrations/NNN_*.py|sql` appears) → needs a live
   backup + `migrate --live` + the balance gate with the matching
@@ -82,18 +90,19 @@ STOP and report the unexplained delta; do not wave it through.
 
 ## Step 3 — check the merge topology
 
-`main` is advanced to `rework`'s tree by a `--no-ff` merge whose **first parent is
-the current `main`** (so the push fast-forwards — no history rewrite), tree
-byte-identical to `rework`. Verify `origin/rework` is clean and ahead of
-`origin/main`, and that no unrelated commits ride along (one increment per merge).
-You describe this and hand Alta the commands; you do not run the merge or push.
+The increment reaches `main` as a GitHub PR merged with a merge commit. Verify
+that the PR's base is `main`, it is mergeable with no conflicts, its head is the
+commit you gated, and no unrelated commits ride along (one increment per merge).
+If `main` moved after you ran the gate, the merged tree isn't the one you tested:
+have the branch updated from `main` and run the gate again. You describe this and
+hand Alta the commands; you do not run the merge or push.
 
 ## Step 4 — go/no-go + the commands for Alta
 
 Present a clear **GO** or **NO-GO** with the evidence (category, gate result,
 expected-vs-actual diff, tree state). On GO, give the exact sequence for Alta to
-run herself:
-1. advance `main` → `rework` (the `--no-ff` merge, first-parent = old main) and push;
+run:
+1. merge the PR: `gh pr merge <number> --merge --match-head-commit <gated_sha>`;
 2. on the Pi: `deploy/deploy.sh origin/main` (it backs up, dry-run-gates the copy,
    stops the service, checks out, `pip install`, `migrate --live`, restarts, smoke-checks);
 3. post-deploy verification (Step 5).
@@ -104,9 +113,9 @@ After Alta runs `deploy.sh`, confirm from its output and the live app:
 - **`GATE PASS`** in the deploy output (money didn't move / only the enumerated diff);
 - the migration applied (`--live`) if this was a migration increment;
 - the service restarted clean; `GET /api/status` is 200 over the tailnet.
-- **Restart `ledger-mcp` if the deploy touched the MCP/agent surface** — known
-  gotcha: `deploy.sh` stops but does not restart `ledger-mcp`, so it stays down
-  after a deploy until `sudo systemctl start ledger-mcp`. Remind Alta.
+- **`ledger-mcp` came back up.** `deploy.sh` restarts it after the app, but a
+  failed restart is only a WARNING in the output, not a failed deploy. If you see
+  one: `sudo systemctl restart ledger-mcp`, then `journalctl -u ledger-mcp -e`.
 
 ## How to report
 
@@ -114,5 +123,3 @@ Lead with the category and a one-word **GO / NO-GO**. Then: the gate result (and
 expected-vs-actual diff), the tree/topology check, the exact Alta-run commands,
 and the post-deploy checklist. If anything is a STOP, lead with that and the
 specific number or file that doesn't reconcile — never soften a failed gate.
-Immediate use: the pending **pantry #009** deploy (migration
-`009_item_restock_match.py`, expectation `notes/009-gate-expectation.seed.json`).
