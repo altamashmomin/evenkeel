@@ -7,8 +7,8 @@ financial data and a second user (Charlee). Correctness beats speed.**
 ## Read before designing anything
 
 - `docs/CORE-DESIGN.md` — the constitution. Invariants, schema grammar,
-  action registry, migration sequence, the pipeline. It governs this
-  branch; check new ideas against it.
+  action registry, migration sequence, the pipeline. It governs all work
+  here; check new ideas against it.
 - `docs/INCOME-DESIGN.md` — income/classification feature (sequence step 6).
 - `docs/AGENT-DESIGN.md` — MCP agent layer (read tier early, writes step 7).
 
@@ -40,7 +40,7 @@ deployed spelling wins. Roles matter, not names.
 
 ## The per-increment loop
 
-1. Build the increment on the rework branch.
+1. Build the increment on its own branch, cut from `main` (`rework` is retired).
 2. `cp finance.db dev.db` — stage against real data.
 3. Run the balance gate (below) against `dev.db`.
 4. On the Pi: `cp finance.db finance.db.bak-<date>`, apply, re-verify.
@@ -59,25 +59,56 @@ script doesn't exist yet, building it precedes the increment it gates.
 
 ## Current position in the sequence
 
-**The whole `rework` is built, deployed, and live on the Raspberry Pi (schema
-v15 as of Aug 21, 2026 — migration `015_item_status_ordered`, an `items`
-rebuild; v14 the same day with `014_item_store_needby_snooze`; v13/v12 came
-Aug 21/20 with the transfer flags; v11 held from the initial bring-up until then).**
-`origin/main` == the deployed tree; `origin/rework` sits a doc commit or two ahead
-by convention. The app is feature-complete across its domains — the
-who-owes-whom finance core, income classification, analytics (Tiers A–C incl.
-budgets), the household pantry with purchase-feed inference, the assistant (the
-tailnet MCP read+write tier and Charlee's in-app Ask tab), the Garden UI, and a
-lean 6-agent ops/security layer — with the money invariants (integer cents, one
-write path, migration-owned schema, the balance gate) intact throughout.
+**Live on the Raspberry Pi: schema v23, code `aa1e87f` (PR #91, deployed Dec 26,
+2026; live gate PASS, balance and every monthly total unchanged).** Everything
+merged to `main` up to that commit is deployed, so an older note, below or in the
+progress log, that says "awaits merge" or "not deployed" about merged work is out
+of date. The suite was
+**952** tests and **255** render checks at that commit. The app is
+feature-complete across its domains — the who-owes-whom finance core, income
+classification, analytics (Tiers A–C incl. budgets), the household pantry with
+purchase-feed inference and receipt scanning, bills and the Calendar, the
+assistant (the tailnet MCP read+write tier, Charlee's in-app Ask tab, and
+check-ins), the Garden UI, and a lean 6-agent ops/security layer — with the money
+invariants (integer cents, one write path, migration-owned schema, the balance
+gate) intact throughout.
+
+**`rework` is retired. Do not branch from it, commit to it, or compare against
+it.** Work happens on a `claude/<topic>` branch cut from `main` and merges to
+`main` by PR; Alta then deploys `origin/main`. `rework` stopped on Nov 2, 2026 and
+is far behind `main`; its last useful fixes were ported in PR #94, so nothing on
+it is still needed. "On `rework`" in the notes below is history.
+
+**What changed after migration #017 (Nov–Dec 2026), all deployed:**
+- **#018 receipts** — photograph a receipt to restock the pantry
+  (`record_receipt`). Photos are never stored and no money table changes.
+- **#019 check_in_mutes** — Ask starts the conversation (`check_ins`): bills,
+  budgets, unusual spending, restocks. No model call until someone taps a reply
+  that asks something.
+- **#020 / #021 / #022 bank_accounts** — each synced account has an owner, can be
+  joint, and has a `shared_default`. **A new synced charge now starts as the
+  owner's own, not shared 50/50,** unless `derivations.import_share` finds a
+  stronger signal (joint account, a bill's usual charge, a merchant a person
+  already set). Past rows are never rewritten by the sync.
+- **#023 bills.start_period / one_time** — exact due dates and one-time bills.
+  Which months a bill is due in is one rule: `BILL_DUE_IN_SQL` / `bill_due_in`.
+- **No migration:** "We're already even" and undo in Settle up; a month grid on
+  the Calendar; pantry rows that fit a phone; add and delete bills from Home;
+  `import_bills.py`, `find_doubles.py` and `fix_payers.py` (command-line helpers).
+- **`deploy.sh`** records the last completed deploy in `.deployed-sha`, so a
+  deploy that stopped partway can simply be run again.
+- **Dialogs:** confirmations and errors use the app's own `askFirst()` / `tell()`,
+  never the browser's `confirm()` / `alert()`, which can fail silently in an
+  embedded browser. Six `prompt()` text boxes are still to be converted.
 
 **The full narrative — every increment, its gate result, deploy record, and the
 design decisions behind it — lives in [`docs/PROGRESS-LOG.md`](docs/PROGRESS-LOG.md)**
 (moved there Aug 9, 2026 to keep this file to the load-bearing rules; the history
 is preserved in git and in that log). Read it for context on what is done and why.
+Ten merged PRs have no entry there (#61, #62, #70–#76, #78); read those in git.
 
-**Most recent work (Aug 8–9, 2026):** a comprehensive multi-agent code review
-(delivered as a PDF) and the remediation of its findings — agent roster pruned
+**Older history, Aug 8 – Nov 1, 2026 (dated notes):** a comprehensive
+multi-agent code review (delivered as a PDF) and the remediation of its findings — agent roster pruned
 14→6, the `member_breakdown` odd-cent conservation bug fixed, `/trace` put behind a
 session, `deploy.sh` hardened (no-op/race guard + local-branch heal + fatal smoke
 check), and the MCP write tier made opt-in (`LEDGER_MCP_ENABLE_WRITES`) — all
@@ -521,27 +552,27 @@ where it's paid (an https link) and whether it's on autopay; the Calendar agenda
 shows "Pay at <host>" + an autopay mark, the bill dialog edits them, served by
 `GET /api/bills/pay-details` so `/api/bills` stays byte-frozen. Schema v16→**v17**,
 suite 743, render 180, GATE PASS by enumeration (sole diff `schema_version
-16→17`). On `claude/bill-pay-details`; **awaits Alta's merge + Pi deploy** (the
-Pi is offline after the move until Tailscale is reconnected).
+16→17`). Merged as PR #56; deployed.
 
 Then (Nov 1): **rent & bills Phase 1 — `link_bill_payment`** — mark a bill paid
 by the synced bank charge that paid it instead of logging a second transaction
 (the rent double-count fix); unmark keeps a linked charge. No schema change,
-suite 760, render 183, GATE PASS zero-diff. On `claude/bill-link-charge`;
-**awaits Alta's merge + Pi deploy.** Phase 2 (`claude/bill-pay-amount-split`): Mark paid takes the
+suite 760, render 183, GATE PASS zero-diff. Phase 2 (`claude/bill-pay-amount-split`): Mark paid takes the
 actual amount and the split; the Calendar shows actual vs usual. Suite 765, render 185, GATE PASS zero-diff.
 Phase 3 (`claude/bill-looks-paid`): `bill_payment_candidates` + the Calendar's "Looks paid … Link
 it?" chip, and "Track as bill" on the Subscriptions card. Suite 776, render 191, GATE PASS zero-diff.
 Phase 4 (`claude/bill-feed-alarms`): the .ics feed reminds 2 days before each unpaid, non-autopay
-bill. Suite 780, render 191, GATE PASS zero-diff. Merge order: #57 → #58 → #59 → #60.
+bill. Suite 780, render 191, GATE PASS zero-diff. Merged as
+PRs #57–#60; deployed.
 
 After each increment, append the record to `docs/PROGRESS-LOG.md` (not this file),
 and keep this section a short pointer to the current state.
 
 ## Conventions
 
-- Branch: `rework`. Commits small and single-purpose; message states
-  which sequence step / migration number it advances.
+- Branch: `claude/<topic>`, cut from `main`, merged by PR (`rework` is retired).
+  Commits small and single-purpose; message states which sequence step /
+  migration number it advances.
 - Migrations live in `migrations/NNN_description.sql` (or `.py` when
   logic is needed), idempotent, applied in order inside a transaction.
 - Tests use a synthetic seed database that mirrors the deployed schema;
