@@ -76,11 +76,8 @@ gate) intact throughout.
 **`rework` is retired. Do not branch from it, commit to it, or compare against
 it.** Work happens on a `claude/<topic>` branch cut from `main` and merges to
 `main` by PR; Alta then deploys `origin/main`. `rework` stopped on Nov 2, 2026 and
-is far behind `main`. Four commits on it never reached `main` (PR #48, a Sep 8
-proofread): corrections to AGENT-DESIGN and CORE-DESIGN (approvals last ~24 hours,
-and only a signed-in person can confirm), two gzip figures, and a small
-`activity_digest` counting fix. Port what is still wanted before deleting the
-branch. "On `rework`" in the notes below is history.
+is far behind `main`; its last useful fixes were ported in PR #94, so nothing on
+it is still needed. "On `rework`" in the notes below is history.
 
 **What changed after migration #017 (Nov–Dec 2026), all deployed:**
 - **#018 receipts** — photograph a receipt to restock the pantry
